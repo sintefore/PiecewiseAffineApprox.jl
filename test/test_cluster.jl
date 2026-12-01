@@ -149,6 +149,21 @@ end
     @test maximum(errors) < 0.1
 end
 
+@testset "Cluster removes planes that make the fit worse" begin
+    # On concave data the fits with all planes overshoot each other; the best convex fit
+    # is the least squares plane, which is found for any number of planes requested
+    x = collect(0:0.05:1)
+    y = 1 .- (x .- 0.75) .^ 2
+    fe = FunctionEvaluations(x, y)
+    A = [x ones(length(x))]
+    best = sqrt(sum(abs2, A * (A \ y) .- y) / length(x))
+    for planes ∈ 1:4, seed ∈ 1:3
+        pwa = approx(fe, Convex(), Cluster(; planes, trials = 1, rng = StableRNG(seed)))
+        @test length(pwa.planes) == 1
+        @test approximation_error(pwa, fe, :rms) ≈ best rtol = 1e-8
+    end
+end
+
 @testset "Cluster best fit and defaults" begin
     @test Cluster().metric == :l2
 

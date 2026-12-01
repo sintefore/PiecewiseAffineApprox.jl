@@ -25,6 +25,8 @@ function _convex_linearization_mb_single(
         pwa = _refine_partition(X, z, 𝒫, l, metric, optimizer, strict)
     end
     e = approximation_error(pwa, X, z, metric)
+    fit(q) = _fit_planes(X, z, q, metric, optimizer, strict)
+    pwa, e = _prune(X, z, pwa, e, fit, metric)
     return e => pwa
 end
 
@@ -183,6 +185,29 @@ function _refine_partition(
     # Iteration limit reached, also consider the fit to the final partition
     pwa = fit(𝒫)
     return approximation_error(pwa, X, z, metric) < eᵇᵉˢᵗ ? pwa : pwaᵇᵉˢᵗ
+end
+
+# Greedily remove planes while that lowers the error: drop each plane in turn,
+# reassign its points to the active plane among the others and refit. On data
+# that is partly concave, the fits with all planes overshoot each other and the
+# partition can cycle without emptying a subset, so the refinement alone never
+# finds the better fit with fewer planes. The fits are to complete partitions,
+# which retains the properties given by strict.
+function _prune(X, z, pwa::PWAFunc{Convex,D}, e, fit, metric) where {D}
+    while _planes(pwa) > 1
+        best = nothing
+        for j ∈ 1:_planes(pwa)
+            rest = PWAFunc{Convex,D}(pwa.planes[setdiff(1:_planes(pwa), j)])
+            candidate = fit(filter!(!isempty, _update_partition(X, rest)))
+            eᶜ = approximation_error(candidate, X, z, metric)
+            if eᶜ < e && (isnothing(best) || eᶜ < first(best))
+                best = eᶜ => candidate
+            end
+        end
+        isnothing(best) && break
+        e, pwa = best
+    end
+    return pwa, e
 end
 
 # Fit a plane to each subset of the partition 𝒫. For strict = :outer, all planes

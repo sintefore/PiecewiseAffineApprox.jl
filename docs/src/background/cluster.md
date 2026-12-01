@@ -77,7 +77,18 @@ trials had 1.7 times the error of the best.
 | Sets that cannot carry a plane | Same result in any coordinates |
 |:--:|:--:|
 | ![A point cloud split in two at the median along its principal direction](../assets/figures/cluster_split.png) | ![A stretched, correlated point cloud](../assets/figures/cluster_whiten_before.png) ![The same points after whitening](../assets/figures/cluster_whiten_after.png) |
-| Sets with too few points, or no spread in some direction, are dropped and their points reassigned. To keep ``K`` planes, the set with the largest error is split at the median along its principal direction (dashed). | The points are whitened first (centred, unit covariance), so stretching, rotating or shifting the inputs gives the same approximation, as Magnani & Boyd recommend. |
+| Sets with too few points, or no spread in some direction, are dropped and their points reassigned. To keep ``K`` planes during the refinement, the set with the largest error is split at the median along its principal direction (dashed). | The points are whitened first (centred, unit covariance), so stretching, rotating or shifting the inputs gives the same approximation, as Magnani & Boyd recommend. |
+
+## At most ``K`` planes
+
+On data that is not convex, the planes fitted to the sets overshoot each other,
+and the points can swap between them without a set ever emptying. At the end
+of each trial, planes are therefore removed one at a time, with the others
+refitted, as long as that lowers the error. On a concave curve with four planes
+requested, this returns the single plane that fits best, with a fifth of the
+error of the four planes. On convex data a plane is only removed when that also
+improves a poor local optimum, so `planes` is an upper bound, as for
+[`Interpol`](@ref).
 
 ## Choose the error measure and the side
 
@@ -111,7 +122,7 @@ least squares, and a run time that grows roughly linearly with the number of
 points.
 
 **Limits:** a heuristic, with local optima and no guarantee of optimality, and
-a fixed number of planes.
+a given upper bound on the number of planes.
 
 **Use it** for data in several variables or large data sets, and wrap it in
 [`Select`](@ref) to choose the number of planes.

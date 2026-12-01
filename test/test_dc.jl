@@ -310,8 +310,8 @@ end
         MILP(planes = 3, concave_planes = 2; optimizer),
     )
         dc = approx(f, DC(), alg)
-        @test PWA._planes(dc.convex) == alg.planes
-        @test PWA._planes(dc.concave) == 2
+        @test PWA._planes(dc.convex) <= alg.planes     # an upper bound for Cluster
+        @test PWA._planes(dc.concave) <= 2
         @test err(f, dc) < 0.15
     end
     a = MILP(strict = :outer; optimizer, planes = 3)

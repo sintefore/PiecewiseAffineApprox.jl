@@ -52,7 +52,9 @@ points below were split in 0.74 s with HiGHS.
 ## Step 2: fit each part
 
 Each part is now ordinary convex or concave data, fitted with any algorithm:
-`planes` planes in the convex part and `concave_planes` in the concave part.
+`planes` planes in the convex part and `concave_planes` in the concave part
+(at most, for algorithms that return fewer when that fits better, such as
+[`Cluster`](@ref) and [`Interpol`](@ref)).
 
 | Convex part, `planes = 5` | Concave part, `concave_planes = 3` | Sum |
 |:--:|:--:|:--:|
