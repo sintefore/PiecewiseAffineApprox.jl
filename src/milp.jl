@@ -17,14 +17,16 @@ const _MILP_BIG_M_ROUNDS = 3
 
 # Solve the MILP for the (normalized) input, returning the plane coefficients
 # as a D × K matrix a and a vector b. The initial big-M values Mᵖ, the
-# maximum number of times they are doubled and whether to add symmetry
-# breaking constraints can be given for testing.
+# maximum number of times they are doubled, whether to add symmetry
+# breaking constraints and how to tighten the formulation (see
+# _milp_tightening) can be given for testing.
 function _milp(
     input::FunctionEvaluations{D},
     options::MILP;
     Mᵖ = nothing,
     rounds = _MILP_BIG_M_ROUNDS,
     symmetry = true,
+    tighten = options.tighten,
 ) where {D}
     x = input.points
     z = input.values
@@ -35,7 +37,16 @@ function _milp(
     # A heuristic solution is used as a start for the solver, to bound the
     # deviation of the approximation from the data, and to make sure that the
     # big-M values do not cut it off
-    start = options.warmstart ? _milp_start(input, options) : nothing
+    start =
+        options.warmstart ? _milp_start(input, options; tighten = tighten != :none) :
+        nothing
+
+    # Tightening of the formulation to well-behaved solutions, where every
+    # plane is active in at least D + 1 points (Ploussard et al., 2025). It
+    # needs the bound on the deviation from the start.
+    tight =
+        tighten != :none && !isnothing(start) && isnothing(Mᵖ) ?
+        _milp_tightening(input, options, start) : nothing
 
     # Big-M for each point, bounding the distance from the approximation down to
     # the planes that are not active in the point
@@ -52,8 +63,13 @@ function _milp(
             ),
         )
     end
+    # The big-M values of the tightening are valid, and hence upper limits
+    # for the heuristic values
+    Mᵐᵃˣ = isnothing(tight) ? fill(Inf, length(x)) : tight.M
+    Mᵖ = min.(Mᵖ, Mᵐᵃˣ)
     if !isnothing(start)
         Mᵖ = max.(Mᵖ, start.gap)
+        Mᵐᵃˣ = max.(Mᵐᵃˣ, start.gap)
     end
 
     m = Model()
@@ -63,6 +79,18 @@ function _milp(
     @variable(m, b[𝒦])
 
     @variable(m, 𝑢[𝒫, 𝒦], Bin)
+
+    if !isnothing(tight)
+        # Bounds on the coefficients of the planes
+        for k ∈ 𝒦
+            for j ∈ ℐₚ
+                set_lower_bound(a[j, k], min(tight.aˡᵒ[j], start.a[j, k]))
+                set_upper_bound(a[j, k], max(tight.aʰⁱ[j], start.a[j, k]))
+            end
+            set_lower_bound(b[k], min(tight.bˡᵒ, start.b[k]))
+            set_upper_bound(b[k], max(tight.bʰⁱ, start.b[k]))
+        end
+    end
 
     if options.metric == :l2
         @objective(m, Min, sum((z[p] - 𝑧̂[p])^2 for p ∈ 𝒫))
@@ -119,8 +147,21 @@ function _milp(
         end
     end
 
-    for p ∈ 𝒫
-        @constraint(m, sum(𝑢[p, k] for k ∈ 𝒦) == 1)
+    multiple = !isnothing(tight) && tighten == :points
+    if !multiple
+        for p ∈ 𝒫
+            @constraint(m, sum(𝑢[p, k] for k ∈ 𝒦) == 1)
+        end
+    else
+        # A point can be assigned to several planes, e.g. at the boundary
+        # between them, which is needed for every plane to be active in at
+        # least D + 1 points
+        for p ∈ 𝒫
+            @constraint(m, sum(𝑢[p, k] for k ∈ 𝒦) ≥ 1)
+        end
+        for k ∈ 𝒦
+            @constraint(m, sum(𝑢[p, k] for p ∈ 𝒫) ≥ D + 1)
+        end
     end
 
     if D == 1
@@ -132,7 +173,7 @@ function _milp(
         end
     end
 
-    if symmetry && D == 1
+    if symmetry && D == 1 && !multiple
         # With the planes sorted by gradient, the lowest numbered of the
         # planes that are maximal in a point is nondecreasing along x. Hence
         # the active plane can be required to be nondecreasing along x, i.e.
@@ -144,13 +185,27 @@ function _milp(
                 sum(𝑢[order[i], l] for l ∈ 1:k) ≤ sum(𝑢[order[i-1], l] for l ∈ 1:k)
             )
         end
+    elseif symmetry && D == 1
+        # With several planes for a point, the same holds for the set of all
+        # planes that are maximal in a point: if plane k is maximal in a
+        # point, a plane l ≤ k is maximal in the previous point, and a plane
+        # l ≥ k in the next (if planes k < l are maximal in a point and the
+        # next, respectively, they coincide in both, as l is at least as steep)
+        order = sortperm(𝒫; by = p -> x[p][1])
+        for i ∈ 2:length(order), k ∈ 𝒦
+            p⁻, p = order[i-1], order[i]
+            k < options.planes &&
+                @constraint(m, 𝑢[p, k] ≤ sum(𝑢[p⁻, l] for l ∈ 1:k))
+            k > 1 &&
+                @constraint(m, 𝑢[p⁻, k] ≤ sum(𝑢[p, l] for l ∈ k:options.planes))
+        end
     end
     # Breaking the symmetry between the planes in more dimensions, by labeling
     # them in the order of their first use, did not reduce solution times with
     # HiGHS in tests, and is not done.
 
     if !isnothing(start)
-        _set_milp_start(m, start, options.metric)
+        _set_milp_start(m, start, options.metric; multiple)
     end
 
     set_optimizer(m, options.optimizer)
@@ -158,7 +213,8 @@ function _milp(
     # The big-M values are heuristic. If a big-M constraint is tight for a
     # plane that is not active, the big-M may cut off better solutions. Then
     # the big-M values are doubled and the problem is solved again, as long as
-    # this improves the objective.
+    # this improves the objective. Values at the limit Mᵐᵃˣ of the tightening
+    # are valid, and not increased.
     t₀ = time()
     objᵖʳᵉᵛ = Inf
     status = MOI.OPTIMIZE_NOT_CALLED
@@ -187,8 +243,8 @@ function _milp(
         iteration == 0 || obj < objᵖʳᵉᵛ - 1e-4 * abs(objᵖʳᵉᵛ) - 1e-9 || break
         objᵖʳᵉᵛ = obj
 
-        tight = _tight_big_M_points(m, x, Mᵖ)
-        isempty(tight) && break
+        cut = filter(p -> Mᵖ[p] < Mᵐᵃˣ[p], _tight_big_M_points(m, x, Mᵖ))
+        isempty(cut) && break
         if iteration == rounds || time() - t₀ ≥ options.maxtime
             @warn "The big-M values in MILP may cut off the optimal solution"
             break
@@ -200,7 +256,7 @@ function _milp(
         # is invalidated by modifying the model.
         solution = Dict(v => value(v) for v ∈ all_variables(m))
         for p ∈ 𝒫
-            Mᵖ[p] = max(2 * Mᵖ[p], 1.0)
+            Mᵖ[p] = min(max(2 * Mᵖ[p], 1.0), Mᵐᵃˣ[p])
             for k ∈ 𝒦
                 set_normalized_coefficient(bigM[p, k], 𝑢[p, k], Mᵖ[p])
                 set_normalized_rhs(bigM[p, k], Mᵖ[p])
@@ -217,12 +273,19 @@ function _milp(
     catch
         NaN
     end
+    nodes = try
+        Int(node_count(m))
+    catch
+        -1
+    end
     details = (
         status = status,
         objective = objective_value(m),
         relative_gap = gap,
+        nodes = nodes,
         big_M_rounds = big_M_rounds,
         solve_time = time() - t₀,
+        tightened = isnothing(tight) ? :none : tighten,
     )
     return [value(a[j, k]) for j ∈ ℐₚ, k ∈ 𝒦], [value(b[k]) for k ∈ 𝒦], details
 end
@@ -241,6 +304,11 @@ function _tight_big_M_points(m, x, Mᵖ; tol = 1e-6)
 end
 
 function _validate(options::MILP)
+    options.tighten ∈ (:none, :bounds, :points) || throw(
+        ArgumentError(
+            "MILP requires tighten to be :none, :bounds or :points, got :$(options.tighten)",
+        ),
+    )
     options.planes ≥ 1 || throw(ArgumentError("MILP requires planes ≥ 1"))
     options.maxtime > 0 || throw(ArgumentError("MILP requires maxtime > 0"))
     return options
@@ -253,7 +321,11 @@ end
 # and the bound r on the deviation from the data in each point for an optimal
 # solution. In 1D the active plane is nondecreasing along x, as required by the
 # symmetry breaking constraints of the MILP.
-function _milp_start(input::FunctionEvaluations{D}, options::MILP) where {D}
+function _milp_start(
+    input::FunctionEvaluations{D},
+    options::MILP;
+    tighten = false,
+) where {D}
     x = input.points
     z = input.values
 
@@ -262,6 +334,11 @@ function _milp_start(input::FunctionEvaluations{D}, options::MILP) where {D}
         planes ∈ _heuristic_fits(input, options)
     ]
     start = starts[argmin([s.obj for s ∈ starts])]
+    if tighten
+        # The well-behaved version of the start, with the same values in the
+        # points, satisfies the constraints of the tightened formulation
+        start = _milp_start(input, options, _well_behaved(input, options, start))
+    end
     active = start.active
 
     if D == 1
@@ -284,7 +361,7 @@ function _milp_start(input::FunctionEvaluations{D}, options::MILP) where {D}
     # Small margin to keep the start feasible despite rounding
     r = r * (1 + 1e-6) + 1e-9 * (1 + maximum(abs, z))
 
-    return (; start.a, start.b, start.ẑ, active, start.gap, e, r)
+    return (; start.a, start.b, start.ẑ, active, start.gap, e, r, start.below)
 end
 
 # The start from the given planes, adjusted to satisfy options.strict, with its
@@ -295,7 +372,7 @@ function _milp_start(input::FunctionEvaluations{D}, options::MILP, planes) where
     K = options.planes
     planes = copy(planes)
     if D == 1
-        sort!(planes; by = p -> p.α[1])
+        sort!(planes; by = p -> (p.α[1], -p.β))
     end
     # Fill up with copies of the last plane if the heuristic found fewer planes
     while length(planes) < K
@@ -317,6 +394,7 @@ function _milp_start(input::FunctionEvaluations{D}, options::MILP, planes) where
     ẑ = vec(maximum(v; dims = 2))
     active = [argmax(v[p, :]) for p ∈ eachindex(x)]
     gap = ẑ .- vec(minimum(v; dims = 2))
+    below = ẑ .- v
 
     e = ẑ .- z
     obj = if options.metric == :l1
@@ -326,7 +404,7 @@ function _milp_start(input::FunctionEvaluations{D}, options::MILP, planes) where
     else
         maximum(abs, e)
     end
-    return (; a, b, ẑ, active, gap, obj)
+    return (; a, b, ẑ, active, gap, obj, below)
 end
 
 # Heuristic fits used as candidates for the start of the MILP: a least squares
@@ -349,7 +427,9 @@ function _heuristic_fits(input::FunctionEvaluations{D}, options::MILP) where {D}
     return fits
 end
 
-function _set_milp_start(m, start, metric)
+# With multiple = true, a point is assigned to all the planes that are maximal
+# in the point, and otherwise to the active plane only
+function _set_milp_start(m, start, metric; multiple = false)
     a, b, 𝑧̂, 𝑢 = m[:a], m[:b], m[:𝑧̂], m[:𝑢]
     for k ∈ axes(start.a, 2)
         for j ∈ axes(start.a, 1)
@@ -360,7 +440,10 @@ function _set_milp_start(m, start, metric)
     for (p, ẑₚ) ∈ enumerate(start.ẑ)
         set_start_value(𝑧̂[p], ẑₚ)
         for k ∈ axes(start.a, 2)
-            set_start_value(𝑢[p, k], k == start.active[p] ? 1.0 : 0.0)
+            on =
+                k == start.active[p] ||
+                (multiple && ẑₚ - _plane_value(start, p, k) ≤ _MILP_ACTIVE_TOL)
+            set_start_value(𝑢[p, k], on ? 1.0 : 0.0)
         end
     end
     if metric == :max
@@ -371,6 +454,163 @@ function _set_milp_start(m, start, metric)
         end
     end
     return
+end
+
+# The distance from the start down to plane k in point p
+_plane_value(start, p, k) = start.ẑ[p] - start.below[p, k]
+
+# A plane is taken to be active in a point when it is within this distance of
+# the approximation (on normalized data)
+const _MILP_ACTIVE_TOL = 1e-9
+
+# Limit on the work (subsets times points) for the tightening of the MILP
+const _MILP_TIGHTEN_WORK = 2e8
+
+# Subsets of D + 1 points are taken to lie in a hyperplane, and are skipped,
+# when the pivots of their (normalized) points are below this relative size
+const _MILP_SUBSET_RTOL = 1e-9
+
+# Tightening of the MILP following Ploussard, Li & Pavičević (2025),
+# "Tightening the difference-of-convex formulation for the piecewise linear
+# approximation in general dimensions", for the convex case: a difference of
+# convex functions where the concave part is a single plane fixed to zero
+# (their strategy 1).
+#
+# A solution is well-behaved if every plane is active in D + 1 affinely
+# independent points. Every solution has a well-behaved version with the same
+# values in the data points: for plane k, the planes that lie on or below the
+# approximation in all points, and on it where plane k is active, form a
+# polyhedron without lines when the points span all dimensions, and any vertex
+# of it is such a plane. Hence there is an optimal solution that is
+# well-behaved, where every point deviates at most start.r from the data, and
+# then every plane interpolates D + 1 affinely independent points with values
+# within the deviation bounds of the data. Enumerating the subsets s of D + 1
+# such points gives
+#
+# - M: for each point, the distance from the highest possible value of the
+#   approximation down to the lowest such plane (strategy 5, where the
+#   distance is bounded between the highest and lowest plane instead)
+# - aˡᵒ, aʰⁱ, bˡᵒ, bʰⁱ: bounds on the coefficients of the planes (strategy 6)
+#
+# The value in a point of the plane through a subset is linear in the values
+# of the subset, with the barycentric coordinates λ of the point as weights,
+# so its extremes over the deviations are found without enumerating the 2ᴰ⁺¹
+# sign patterns. Returns nothing when the points do not span all dimensions
+# or the enumeration is too much work.
+function _milp_tightening(
+    input::FunctionEvaluations{D},
+    options::MILP,
+    start;
+    work = _MILP_TIGHTEN_WORK,
+) where {D}
+    x = input.points
+    z = input.values
+    N = length(x)
+    N ≥ D + 1 || return nothing
+    binomial(big(N), D + 1) * N ≤ work || return nothing
+
+    # The deviations of an optimal solution from the data are in [eˡᵒ, eʰⁱ]
+    eˡᵒ = options.strict == :inner ? 0.0 : -start.r
+    eʰⁱ = options.strict == :outer ? 0.0 : start.r
+
+    X = ones(N, D + 1)
+    for n ∈ 1:N, j ∈ 1:D
+        X[n, j] = x[n][j]
+    end
+    floor = fill(Inf, N)
+    cˡᵒ = fill(Inf, D + 1)
+    cʰⁱ = fill(-Inf, D + 1)
+    A = Matrix{Float64}(undef, D + 1, D + 1)
+    Λ = Matrix{Float64}(undef, N, D + 1)
+    for s ∈ combinations(1:N, D + 1)
+        _subset_bounds!(floor, cˡᵒ, cʰⁱ, A, Λ, X, z, s, eˡᵒ, eʰⁱ)
+    end
+    all(isfinite, floor) || return nothing
+
+    # Margins for rounding
+    margin(v) = 1e-6 * abs(v) + 1e-9
+    M = [z[n] + eʰⁱ - floor[n] for n ∈ 1:N]
+    M .+= margin.(M)
+    cˡᵒ .-= margin.(cˡᵒ)
+    cʰⁱ .+= margin.(cʰⁱ)
+    return (;
+        M,
+        aˡᵒ = cˡᵒ[1:D],
+        aʰⁱ = cʰⁱ[1:D],
+        bˡᵒ = cˡᵒ[D+1],
+        bʰⁱ = cʰⁱ[D+1],
+    )
+end
+
+# Update the bounds with the planes through the points s with values within
+# [eˡᵒ, eʰⁱ] of the data: the lowest value in each point (floor) and the
+# extremes of the coefficients (cˡᵒ and cʰⁱ, with the constant term last)
+function _subset_bounds!(floor, cˡᵒ, cʰⁱ, A, Λ, X, z, s, eˡᵒ, eʰⁱ)
+    n = length(s)
+    for i ∈ 1:n, j ∈ 1:n
+        A[i, j] = X[s[i], j]
+    end
+    F = lu!(A; check = false)
+    issuccess(F) || return
+    lo, hi = extrema(abs(A[i, i]) for i ∈ 1:n)
+    lo > _MILP_SUBSET_RTOL * hi || return
+    # The coefficients of the plane with values v in the points are B v
+    B = inv(F)
+    for r ∈ 1:n
+        l = h = 0.0
+        for i ∈ 1:n
+            w = B[r, i]
+            l += w * z[s[i]] + min(w * eˡᵒ, w * eʰⁱ)
+            h += w * z[s[i]] + max(w * eˡᵒ, w * eʰⁱ)
+        end
+        cˡᵒ[r] = min(cˡᵒ[r], l)
+        cʰⁱ[r] = max(cʰⁱ[r], h)
+    end
+    # Row p of Λ holds the barycentric coordinates of point p
+    mul!(Λ, X, B)
+    for p ∈ axes(Λ, 1)
+        l = 0.0
+        for i ∈ 1:n
+            w = Λ[p, i]
+            l += w * z[s[i]] + min(w * eˡᵒ, w * eʰⁱ)
+        end
+        floor[p] = min(floor[p], l)
+    end
+    return
+end
+
+# The planes of the well-behaved version of the start: each plane is replaced
+# by a vertex of the polyhedron of planes that lie on or below the start in
+# all points, and on it where the plane is active. The vertex is found by
+# linear programming, pushing the plane up towards the start. A plane is kept
+# if the linear program fails.
+function _well_behaved(input::FunctionEvaluations{D}, options::MILP, start) where {D}
+    x = input.points
+    N = length(x)
+    K = size(start.a, 2)
+    planes = Plane{D}[]
+    for k ∈ 1:K
+        m = Model(options.optimizer)
+        set_silent(m)
+        @variable(m, a[1:D])
+        @variable(m, b)
+        g = [sum(a[j] * x[p][j] for j ∈ 1:D) + b for p ∈ 1:N]
+        for p ∈ 1:N
+            if start.below[p, k] ≤ _MILP_ACTIVE_TOL
+                @constraint(m, g[p] == start.ẑ[p] - start.below[p, k])
+            else
+                @constraint(m, g[p] ≤ start.ẑ[p])
+            end
+        end
+        @objective(m, Max, sum(g))
+        optimize!(m)
+        if termination_status(m) == MOI.OPTIMAL && primal_status(m) == MOI.FEASIBLE_POINT
+            push!(planes, Plane(Tuple(value.(a)), value(b)))
+        else
+            push!(planes, Plane(Tuple(start.a[:, k]), start.b[k]))
+        end
+    end
+    return planes
 end
 
 # Utility function to find the value of a hyperplane at the point x

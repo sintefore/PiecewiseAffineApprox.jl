@@ -176,6 +176,18 @@ heuristic. If they may cut off the optimal solution, i.e. a big-M constraint is
 tight for a plane that is not active, they are doubled and the problem is solved
 again as long as this improves the objective, within the total time `maxtime`.
 
+With a warm start, the formulation is tightened following Ploussard, Li &
+Pavičević (2025), who show that the planes of an optimal solution can be taken
+to pass through `D + 1` of the points each, within the error of the warm start.
+With `tighten = :bounds` (default), the planes through all subsets of `D + 1`
+points give bounds on the plane coefficients and upper limits for the big-M
+values, beyond which they are not increased. With `tighten = :points`, every
+plane must in addition be active in at least `D + 1` points, and a point can
+belong to several planes. `tighten = :none` turns the tightening off. It is
+also skipped for data sets where enumerating the subsets is too much work, or
+where the points do not span all dimensions; `tightened` in the details of the
+[`FitResult`](@ref) reports what was done.
+
 For a difference of convex approximation, see [`DC`](@ref), the concave part
 has `concave_planes` planes (default: the same as `planes`).
 """
@@ -187,6 +199,7 @@ has `concave_planes` planes (default: the same as `planes`).
     maxtime::Int = defaulttimelimit()
     optimizer::T
     warmstart::Bool = true
+    tighten::Symbol = :bounds
 end
 
 """

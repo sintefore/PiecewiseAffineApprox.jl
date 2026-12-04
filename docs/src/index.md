@@ -118,6 +118,10 @@ when [JSON](https://github.com/JuliaIO/JSON.jl) is loaded.
 - Magnani, A., & Boyd, S. P. (2009). Convex piecewise-linear fitting.
   *Optimization and Engineering*, 10(1), 1–17.
   [doi:10.1007/s11081-008-9045-3](https://doi.org/10.1007/s11081-008-9045-3)
+- Ploussard, Q., Li, X., & Pavičević, M. (2025). Tightening the
+  difference-of-convex formulation for the piecewise linear approximation in
+  general dimensions. *INFORMS Journal on Optimization*.
+  [doi:10.1287/ijoo.2025.0074](https://doi.org/10.1287/ijoo.2025.0074)
 - Toriello, A., & Vielma, J. P. (2012). Fitting piecewise linear continuous
   functions. *European Journal of Operational Research*, 219(1), 86–95.
   [doi:10.1016/j.ejor.2011.12.030](https://doi.org/10.1016/j.ejor.2011.12.030)
