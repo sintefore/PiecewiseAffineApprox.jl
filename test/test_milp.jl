@@ -464,9 +464,15 @@ end
     grid = vec([(a, b) for a ∈ g, b ∈ g])
     scattered = [(2rand(rng) - 1, 2rand(rng) - 1) for _ ∈ 1:12]
     cases = (
-        FunctionEvaluations(Tuple.(x), [abs(v) + 0.3v^3 + 0.05randn(rng) for v ∈ x]),
+        FunctionEvaluations(
+            Tuple.(x),
+            [abs(v) + 0.3v^3 + 0.05randn(rng) for v ∈ x],
+        ),
         FunctionEvaluations(grid, [a^2 + b^2 for (a, b) ∈ grid]),
-        FunctionEvaluations(scattered, [a^2 + 0.5b^2 + 0.3a * b for (a, b) ∈ scattered]),
+        FunctionEvaluations(
+            scattered,
+            [a^2 + 0.5b^2 + 0.3a * b for (a, b) ∈ scattered],
+        ),
     )
     planevalues(a, b, fe) =
         [sum(a[:, k] .* p) + b[k] for p ∈ fe.points, k ∈ eachindex(b)]
@@ -485,7 +491,9 @@ end
                 if tighten == :points
                     # Every plane is active in at least D + 1 points
                     below = maximum(v; dims = 2) .- v
-                    @test all(count(≤(1e-6), below[:, k]) ≥ D + 1 for k ∈ axes(v, 2))
+                    @test all(
+                        count(≤(1e-6), below[:, k]) ≥ D + 1 for k ∈ axes(v, 2)
+                    )
                 end
                 return metric == :l1 ? sum(abs, e) : maximum(abs, e)
             end
@@ -529,18 +537,31 @@ end
         # approximation is at most 0.5 above the data
         @test tight.M ≈ [1.0, 2.0, 1.0] rtol = 1e-5
         # With the approximation below the data, the values are in [-0.5, 0]
-        tight = PWA._milp_tightening(fe, PWA.with(options; strict = :outer), (; r = 0.5))
+        tight = PWA._milp_tightening(
+            fe,
+            PWA.with(options; strict = :outer),
+            (; r = 0.5),
+        )
         @test tight.aʰⁱ ≈ [1.5] rtol = 1e-5
         @test tight.M ≈ [0.5, 1.5, 0.5] rtol = 1e-5
 
         # No tightening when the points do not span all dimensions, or when
         # the enumeration of the subsets is too much work
-        line = FunctionEvaluations([(v, v) for v ∈ 0:0.25:1], [v^2 for v ∈ 0:0.25:1])
+        line = FunctionEvaluations(
+            [(v, v) for v ∈ 0:0.25:1],
+            [v^2 for v ∈ 0:0.25:1],
+        )
         @test isnothing(PWA._milp_tightening(line, options, (; r = 0.5)))
-        @test isnothing(PWA._milp_tightening(fe, options, (; r = 0.5); work = 5))
+        @test isnothing(
+            PWA._milp_tightening(fe, options, (; r = 0.5); work = 5),
+        )
         r = fit(line, Convex(), MILP(; optimizer, planes = 2))
         @test r.details.tightened == :none
-        @test_throws ArgumentError fit(fe, Convex(), MILP(; optimizer, tighten = :all))
+        @test_throws ArgumentError fit(
+            fe,
+            Convex(),
+            MILP(; optimizer, tighten = :all),
+        )
         @test r.error < 0.05
     end
 
@@ -548,14 +569,29 @@ end
         # Points on the boundary between two planes belong to both
         f(p) = max(-p[1], p[2], p[1] + p[2] - 0.5)
         fe = FunctionEvaluations(grid, f.(grid))
-        r = fit(fe, Convex(), MILP(; optimizer, planes = 3, metric = :max, tighten = :points))
+        r = fit(
+            fe,
+            Convex(),
+            MILP(; optimizer, planes = 3, metric = :max, tighten = :points),
+        )
         @test r.details.tightened == :points
         @test r.error ≤ 1e-6
-        fe = FunctionEvaluations([(-1.0,), (0.0,), (1.0,), (2.0,)], [1.0, 0.0, 1.0, 2.0])
-        r = fit(fe, Convex(), MILP(; optimizer, planes = 2, metric = :max, tighten = :points))
+        fe = FunctionEvaluations(
+            [(-1.0,), (0.0,), (1.0,), (2.0,)],
+            [1.0, 0.0, 1.0, 2.0],
+        )
+        r = fit(
+            fe,
+            Convex(),
+            MILP(; optimizer, planes = 2, metric = :max, tighten = :points),
+        )
         @test r.error ≤ 1e-6
         # More planes than needed
-        r = fit(fe, Convex(), MILP(; optimizer, planes = 3, metric = :l1, tighten = :points))
+        r = fit(
+            fe,
+            Convex(),
+            MILP(; optimizer, planes = 3, metric = :l1, tighten = :points),
+        )
         @test r.error ≤ 1e-6
     end
 end

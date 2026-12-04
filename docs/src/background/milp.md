@@ -68,6 +68,10 @@ scaled to the unit box:
    active, all ``M_p`` are doubled and the MILP solved again, up to three
    times while the objective improves.
 
+These values are heuristic. With the tightening described under
+[Well-behaved solutions](@ref), they are never larger than values that are
+known to be safe.
+
 ![Candidate lines and the big-M value of one point](../assets/figures/milp_bigm.png)
 
 *Grey: lines through neighbouring points. Orange: the candidate furthest

@@ -38,8 +38,8 @@ function _milp(
     # deviation of the approximation from the data, and to make sure that the
     # big-M values do not cut it off
     start =
-        options.warmstart ? _milp_start(input, options; tighten = tighten != :none) :
-        nothing
+        options.warmstart ?
+        _milp_start(input, options; tighten = tighten != :none) : nothing
 
     # Tightening of the formulation to well-behaved solutions, where every
     # plane is active in at least D + 1 points (Ploussard et al., 2025). It
@@ -337,7 +337,8 @@ function _milp_start(
     if tighten
         # The well-behaved version of the start, with the same values in the
         # points, satisfies the constraints of the tightened formulation
-        start = _milp_start(input, options, _well_behaved(input, options, start))
+        start =
+            _milp_start(input, options, _well_behaved(input, options, start))
     end
     active = start.active
 
@@ -533,13 +534,7 @@ function _milp_tightening(
     M .+= margin.(M)
     cˡᵒ .-= margin.(cˡᵒ)
     cʰⁱ .+= margin.(cʰⁱ)
-    return (;
-        M,
-        aˡᵒ = cˡᵒ[1:D],
-        aʰⁱ = cʰⁱ[1:D],
-        bˡᵒ = cˡᵒ[D+1],
-        bʰⁱ = cʰⁱ[D+1],
-    )
+    return (; M, aˡᵒ = cˡᵒ[1:D], aʰⁱ = cʰⁱ[1:D], bˡᵒ = cˡᵒ[D+1], bʰⁱ = cʰⁱ[D+1])
 end
 
 # Update the bounds with the planes through the points s with values within
@@ -584,7 +579,11 @@ end
 # all points, and on it where the plane is active. The vertex is found by
 # linear programming, pushing the plane up towards the start. A plane is kept
 # if the linear program fails.
-function _well_behaved(input::FunctionEvaluations{D}, options::MILP, start) where {D}
+function _well_behaved(
+    input::FunctionEvaluations{D},
+    options::MILP,
+    start,
+) where {D}
     x = input.points
     N = length(x)
     K = size(start.a, 2)
@@ -604,7 +603,8 @@ function _well_behaved(input::FunctionEvaluations{D}, options::MILP, start) wher
         end
         @objective(m, Max, sum(g))
         optimize!(m)
-        if termination_status(m) == MOI.OPTIMAL && primal_status(m) == MOI.FEASIBLE_POINT
+        if termination_status(m) == MOI.OPTIMAL &&
+           primal_status(m) == MOI.FEASIBLE_POINT
             push!(planes, Plane(Tuple(value.(a)), value(b)))
         else
             push!(planes, Plane(Tuple(start.a[:, k]), start.b[k]))
