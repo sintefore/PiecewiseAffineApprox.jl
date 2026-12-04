@@ -454,3 +454,144 @@ end
         end
     end
 end
+
+# Tightening of the formulation to well-behaved solutions, following
+# Ploussard, Li & Pavičević (2025)
+@testset "MILP tightening" begin
+    rng = StableRNG(11)
+    x = collect(range(-1, 1; length = 12))
+    g = range(-1, 1; length = 4)
+    grid = vec([(a, b) for a ∈ g, b ∈ g])
+    scattered = [(2rand(rng) - 1, 2rand(rng) - 1) for _ ∈ 1:12]
+    cases = (
+        FunctionEvaluations(
+            Tuple.(x),
+            [abs(v) + 0.3v^3 + 0.05randn(rng) for v ∈ x],
+        ),
+        FunctionEvaluations(grid, [a^2 + b^2 for (a, b) ∈ grid]),
+        FunctionEvaluations(
+            scattered,
+            [a^2 + 0.5b^2 + 0.3a * b for (a, b) ∈ scattered],
+        ),
+    )
+    planevalues(a, b, fe) =
+        [sum(a[:, k] .* p) + b[k] for p ∈ fe.points, k ∈ eachindex(b)]
+
+    @testset "Same optimum as without tightening" begin
+        for fe ∈ cases, metric ∈ (:l1, :max), strict ∈ (:none, :outer, :inner)
+            D = length(fe.points[1])
+            obj = map((:none, :bounds, :points)) do tighten
+                options = MILP(; optimizer, planes = 3, metric, strict, tighten)
+                a, b, details = PWA._milp(fe, options)
+                @test details.tightened == tighten
+                v = planevalues(a, b, fe)
+                e = vec(maximum(v; dims = 2)) .- fe.values
+                strict == :outer && @test maximum(e) ≤ 1e-6
+                strict == :inner && @test minimum(e) ≥ -1e-6
+                if tighten == :points
+                    # Every plane is active in at least D + 1 points
+                    below = maximum(v; dims = 2) .- v
+                    @test all(
+                        count(≤(1e-6), below[:, k]) ≥ D + 1 for k ∈ axes(v, 2)
+                    )
+                end
+                return metric == :l1 ? sum(abs, e) : maximum(abs, e)
+            end
+            @test obj[1] ≈ obj[2] rtol = 1e-3 atol = 1e-6
+            @test obj[1] ≈ obj[3] rtol = 1e-3 atol = 1e-6
+        end
+    end
+
+    @testset "Well-behaved start" begin
+        for fe ∈ cases, metric ∈ (:l1, :max), strict ∈ (:none, :outer, :inner)
+            D = length(fe.points[1])
+            options = MILP(; optimizer, planes = 3, metric, strict)
+            start = PWA._milp_start(fe, options)
+            tilted = PWA._milp_start(fe, options; tighten = true)
+            # The same values in the points, with every plane active in at
+            # least D + 1 of them
+            @test tilted.ẑ ≈ start.ẑ atol = 1e-6
+            @test all(
+                count(≤(PWA._MILP_ACTIVE_TOL), tilted.below[:, k]) ≥ D + 1 for
+                k ∈ axes(tilted.below, 2)
+            )
+            # The start satisfies the big-M values and bounds of the tightening
+            tight = PWA._milp_tightening(fe, options, tilted)
+            @test all(tilted.gap .≤ tight.M)
+            @test all(tight.aˡᵒ .≤ tilted.a .≤ tight.aʰⁱ)
+            @test all(tight.bˡᵒ .≤ tilted.b .≤ tight.bʰⁱ)
+        end
+    end
+
+    @testset "Bounds from the subsets of points" begin
+        # Lines through pairs of the points (0, 0), (1, 1) and (2, 0), with
+        # the values at most 0.5 from the data
+        fe = FunctionEvaluations([(0.0,), (1.0,), (2.0,)], [0.0, 1.0, 0.0])
+        options = MILP(; optimizer, planes = 2)
+        tight = PWA._milp_tightening(fe, options, (; r = 0.5))
+        @test tight.aˡᵒ ≈ [-2.0] rtol = 1e-5
+        @test tight.aʰⁱ ≈ [2.0] rtol = 1e-5
+        @test tight.bˡᵒ ≈ -0.5 rtol = 1e-5
+        @test tight.bʰⁱ ≈ 3.5 rtol = 1e-5
+        # The lowest lines have the value -0.5 in all the points, and the
+        # approximation is at most 0.5 above the data
+        @test tight.M ≈ [1.0, 2.0, 1.0] rtol = 1e-5
+        # With the approximation below the data, the values are in [-0.5, 0]
+        tight = PWA._milp_tightening(
+            fe,
+            PWA.with(options; strict = :outer),
+            (; r = 0.5),
+        )
+        @test tight.aʰⁱ ≈ [1.5] rtol = 1e-5
+        @test tight.M ≈ [0.5, 1.5, 0.5] rtol = 1e-5
+
+        # No tightening when the points do not span all dimensions, or when
+        # the enumeration of the subsets is too much work
+        line = FunctionEvaluations(
+            [(v, v) for v ∈ 0:0.25:1],
+            [v^2 for v ∈ 0:0.25:1],
+        )
+        @test isnothing(PWA._milp_tightening(line, options, (; r = 0.5)))
+        @test isnothing(
+            PWA._milp_tightening(fe, options, (; r = 0.5); work = 5),
+        )
+        r = fit(line, Convex(), MILP(; optimizer, planes = 2))
+        @test r.details.tightened == :none
+        @test_throws ArgumentError fit(
+            fe,
+            Convex(),
+            MILP(; optimizer, tighten = :all),
+        )
+        @test r.error < 0.05
+    end
+
+    @testset "Exact fit of a piecewise affine function" begin
+        # Points on the boundary between two planes belong to both
+        f(p) = max(-p[1], p[2], p[1] + p[2] - 0.5)
+        fe = FunctionEvaluations(grid, f.(grid))
+        r = fit(
+            fe,
+            Convex(),
+            MILP(; optimizer, planes = 3, metric = :max, tighten = :points),
+        )
+        @test r.details.tightened == :points
+        @test r.error ≤ 1e-6
+        fe = FunctionEvaluations(
+            [(-1.0,), (0.0,), (1.0,), (2.0,)],
+            [1.0, 0.0, 1.0, 2.0],
+        )
+        r = fit(
+            fe,
+            Convex(),
+            MILP(; optimizer, planes = 2, metric = :max, tighten = :points),
+        )
+        @test r.error ≤ 1e-6
+        # More planes than needed
+        r = fit(
+            fe,
+            Convex(),
+            MILP(; optimizer, planes = 3, metric = :l1, tighten = :points),
+        )
+        @test r.error ≤ 1e-6
+    end
+end

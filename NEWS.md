@@ -33,6 +33,10 @@ Improvements:
 - `Cluster` normalizes the data, has a closed-form least squares fit for `:l2`,
   an `rng` option for reproducible results and an optional optimizer
 - `MILP` solves on normalized data with tighter big-M values and warm starts
+- `MILP` tightens the formulation to well-behaved solutions following
+  Ploussard, Li & Pavičević (2025), with valid limits for the big-M values and
+  bounds on the plane coefficients, and optionally at least `D + 1` points per
+  plane (option `tighten`)
 - `Progressive` and `FullOrder` support two-sided and inner error bands, lazy
   constraint generation and results independent of the scale of the data
 - Replace the dependency on Distributions with an internal sampler

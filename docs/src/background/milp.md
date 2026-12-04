@@ -68,6 +68,10 @@ scaled to the unit box:
    active, all ``M_p`` are doubled and the MILP solved again, up to three
    times while the objective improves.
 
+These values are heuristic. With the tightening described under
+[Well-behaved solutions](@ref), they are never larger than values that are
+known to be safe.
+
 ![Candidate lines and the big-M value of one point](../assets/figures/milp_bigm.png)
 
 *Grey: lines through neighbouring points. Orange: the candidate furthest
@@ -102,6 +106,65 @@ considerably.
 
 *40 points, metric `:l1`, HiGHS on a laptop. Indicative only.*
 
+## Well-behaved solutions
+
+A plane that is active in fewer than ``D + 1`` points, with ``D`` variables, is
+not determined by the data: it can be tilted until it meets more points,
+without changing the approximation in any data point. Ploussard, Li &
+Pavičević (2025) call a solution *well-behaved* when every plane is fixed by
+``D + 1`` points, show that every solution has a well-behaved version, and use
+this to tighten the formulation. Their model is for a difference of convex
+functions, and the convex fit here is the special case where the concave part
+is a single plane fixed to zero. With a warm start, the option `tighten`
+selects what is used:
+
+1. **Limits for the big-M values** (`:bounds`, the default). A plane of a well-behaved solution passes
+   through ``D + 1`` points with values at most ``r`` from the data, where
+   ``r`` is the error of the warm start. The lowest such plane, over all
+   subsets of ``D + 1`` points, gives a value of ``M_p`` that cannot cut off
+   the optimum. The values from the data above are heuristic, and are never
+   increased beyond these limits.
+2. **Bounds on the planes** (`:bounds`). In the same way, the steepest and the
+   highest and lowest of the planes through the subsets bound the
+   coefficients ``a_k`` and ``b_k``.
+3. **Points per plane** (`:points`, in addition to the bounds). Every plane is
+   active in at least ``D + 1`` points, ``\sum_p u_{pk} \ge D + 1``. A point
+   on the boundary between planes belongs to all of them, so a point is
+   assigned to *at least* one plane, ``\sum_k u_{pk} \ge 1``, and in one
+   variable the staircase below is adapted to points with several planes.
+
+The warm start is replaced by its well-behaved version, found with one small
+linear program per plane. `tighten = :none` turns the tightening off.
+
+Branch-and-bound nodes to prove optimality with HiGHS, which unlike the solve
+time do not depend on the load of the machine:
+
+| Data, planes, metric | `:none` | `:bounds` | `:points` |
+|:--|--:|--:|--:|
+| 1 variable, 60 noisy points, 5, `:l1` | 3 701 | 4 581 | 5 921 |
+| 1 variable, 60 noisy points, 5, `:max` | 1 014 | 1 | 107 |
+| 2 variables, 5 × 5 grid, 5, `:l1` | 35 570 | 24 041 | 37 804 |
+| 2 variables, 5 × 5 grid, 5, `:max` | 543 | 701 | 570 |
+| 2 variables, 25 scattered points, 4, `:l1` | 27 634 | 2 352 | 7 517 |
+| 2 variables, 25 scattered points, 4, `:max` | 1 607 | 480 | 414 |
+| 2 variables, 6 × 6 grid, 4, `:l1` | > 70 232 (time limit) | 37 062 | 20 360 |
+| 2 variables, 6 × 6 grid, 4, `:max` | 4 654 | 799 | 891 |
+| 3 variables, 20 scattered points, 3, `:l1` | 2 412 | 967 | 747 |
+| 3 variables, 20 scattered points, 3, `:max` | 199 | 76 | 390 |
+
+*The optimal value is the same in all columns. Indicative only.*
+
+The bounds help most on the harder problems and seldom hurt, and are the
+default. The constraints on the points per plane, the most effective strategy
+in the paper (with Gurobi), help further on some of the larger problems but
+not consistently.
+
+The number of subsets grows as ``N^{D+1}``, and the tightening is skipped when
+enumerating them is too much work, and when the points lie in a line or plane
+of lower dimension. Of the other strategies in the paper, sorting the planes
+by slope is used in one variable only, as the authors found it to slow down
+the solver in more variables.
+
 ## Two or more variables
 
 The formulation is the same for any number of variables, only the big-M values
@@ -132,7 +195,7 @@ Indicative only.*
 The total time is limited by `maxtime` (default 60 s). At the limit, the best
 solution found is returned with a warning. The `details` of the
 [`FitResult`](@ref) from [`fit`](@ref) report the `status`, `objective`,
-`relative_gap`, `big_M_rounds` and `solve_time`; the gap shows how far the
+`relative_gap`, `nodes`, `big_M_rounds`, `solve_time` and `tightened`; the gap shows how far the
 result may be from optimal.
 
 ## When to use MILP
