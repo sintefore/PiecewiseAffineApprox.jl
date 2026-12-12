@@ -77,8 +77,34 @@ known to be safe.
 
 ![Candidate lines and the big-M value of one point](../assets/figures/milp_bigm.png)
 
-*Grey: lines through neighbouring points. Orange: the candidate furthest
-below the highlighted point.*
+### Indicator constraints
+
+With `formulation = :indicator`, the big-M constraints are replaced by
+indicator constraints on the distance ``s_{pk}`` from the approximation down
+to each plane,
+
+```math
+s_{pk} = \hat z_p - a_k^\top x_p - b_k \ge 0, \qquad
+u_{pk} = 1 \implies s_{pk} \le 0 ,
+```
+
+so no heuristic big-M values are needed, none can cut off the optimum, and
+the problem is solved once. How the constraints are handled is left to the
+solver, which typically derives big-M values of its own from the bounds on
+the variables, or branches on the constraints. With the tightening described
+under [Well-behaved solutions](@ref), the limit for ``M_p`` is given as an
+upper bound on ``s_{pk}``, while the bounds on the planes are left out.
+
+This is intended for solvers with native indicator constraints, such as
+Gurobi, Xpress, CPLEX and SCIP. For solvers without them, such as HiGHS,
+MathOptInterface reformulates the constraints to big-M constraints with the
+bounds on ``s_{pk}`` as big-M values, which requires the tightening. The
+limits of the tightening are safe but can be very large, in particular with
+more than two variables where many subsets of points are close to a
+hyperplane. The solver can then satisfy the big-M constraints with binary
+variables that are within its integrality tolerance of one, and the result is
+unreliable. A warning is given when the solution violates the indicator
+constraints.
 
 ## A heuristic warm start
 
@@ -198,7 +224,7 @@ Indicative only.*
 The total time is limited by `maxtime` (default 60 s). At the limit, the best
 solution found is returned with a warning. The `details` of the
 [`FitResult`](@ref) from [`fit`](@ref) report the `status`, `objective`,
-`relative_gap`, `nodes`, `big_M_rounds`, `solve_time` and `tightened`; the gap shows how far the
+`relative_gap`, `nodes`, `big_M_rounds`, `solve_time`, `tightened` and `formulation`; the gap shows how far the
 result may be from optimal.
 
 ## When to use MILP
