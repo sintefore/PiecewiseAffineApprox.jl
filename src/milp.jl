@@ -215,6 +215,13 @@ function _milp(
     # the big-M values are doubled and the problem is solved again, as long as
     # this improves the objective. Values at the limit Mᵐᵃˣ of the tightening
     # are valid, and not increased.
+    #
+    # With more than two variables the values come from the start only, and
+    # too small values do not always show as a tight constraint: the solver
+    # can end in a solution where no big-M constraint is tight, that is still
+    # not optimal. There the values are doubled until the objective no longer
+    # improves, which takes at least one more solve.
+    verify = D > 2
     t₀ = time()
     objᵖʳᵉᵛ = Inf
     status = MOI.OPTIMIZE_NOT_CALLED
@@ -243,8 +250,12 @@ function _milp(
         iteration == 0 || obj < objᵖʳᵉᵛ - 1e-4 * abs(objᵖʳᵉᵛ) - 1e-9 || break
         objᵖʳᵉᵛ = obj
 
-        cut = filter(p -> Mᵖ[p] < Mᵐᵃˣ[p], _tight_big_M_points(m, x, Mᵖ))
-        isempty(cut) && break
+        if verify
+            any(p -> Mᵖ[p] < Mᵐᵃˣ[p], 𝒫) || break
+        else
+            cut = filter(p -> Mᵖ[p] < Mᵐᵃˣ[p], _tight_big_M_points(m, x, Mᵖ))
+            isempty(cut) && break
+        end
         if iteration == rounds || time() - t₀ ≥ options.maxtime
             @warn "The big-M values in MILP may cut off the optimal solution"
             break

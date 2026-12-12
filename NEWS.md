@@ -37,6 +37,8 @@ Improvements:
   Ploussard, Li & Pavičević (2025), with valid limits for the big-M values and
   bounds on the plane coefficients, and optionally at least `D + 1` points per
   plane (option `tighten`)
+- `MILP` with more than two variables doubles the big-M values until the
+  objective no longer improves, as too small values could go undetected
 - `Progressive` and `FullOrder` support two-sided and inner error bands, lazy
   constraint generation and results independent of the scale of the data
 - Replace the dependency on Distributions with an internal sampler

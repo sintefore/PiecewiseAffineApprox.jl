@@ -67,6 +67,9 @@ scaled to the unit box:
 4. **Adaptive.** If a big-M constraint is tight for a plane that is not
    active, all ``M_p`` are doubled and the MILP solved again, up to three
    times while the objective improves.
+   With more than two variables, too small values do not always show as a
+   tight constraint, and the values are doubled until the objective no
+   longer improves, which takes at least one more solve.
 
 These values are heuristic. With the tightening described under
 [Well-behaved solutions](@ref), they are never larger than values that are
