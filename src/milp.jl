@@ -27,6 +27,7 @@ function _milp(
     rounds = _MILP_BIG_M_ROUNDS,
     symmetry = true,
     tighten = options.tighten,
+    formulation = options.formulation,
 ) where {D}
     x = input.points
     z = input.values
@@ -48,10 +49,16 @@ function _milp(
         tighten != :none && !isnothing(start) && isnothing(Mᵖ) ?
         _milp_tightening(input, options, start) : nothing
 
+    # With indicator constraints, the solver handles the planes that are not
+    # active in a point, and no big-M values are needed
+    indicator = formulation == :indicator
+
     # Big-M for each point, bounding the distance from the approximation down to
     # the planes that are not active in the point
     Mᵖ = if !isnothing(Mᵖ)
         copy(Mᵖ)
+    elseif indicator
+        fill(Inf, length(x))
     elseif D ≤ 2
         2 .* _linear_big_M_points(input)
     elseif !isnothing(start)
@@ -80,8 +87,12 @@ function _milp(
 
     @variable(m, 𝑢[𝒫, 𝒦], Bin)
 
-    if !isnothing(tight)
-        # Bounds on the coefficients of the planes
+    if !isnothing(tight) && formulation != :indicator
+        # Bounds on the coefficients of the planes. With indicator
+        # constraints, the tightening is used through the bounds on the
+        # distances down to the planes instead: the bounds on the coefficients
+        # can be very large when subsets of points are close to a hyperplane,
+        # which gave wrong results with some solvers in tests.
         for k ∈ 𝒦
             for j ∈ ℐₚ
                 set_lower_bound(a[j, k], min(tight.aˡᵒ[j], start.a[j, k]))
@@ -110,15 +121,34 @@ function _milp(
         end
     end
 
-    for p ∈ 𝒫, k ∈ 𝒦
-        @constraint(m, 𝑧̂[p] ≥ sum(a[j, k] * x[p][j] for j ∈ ℐₚ) + b[k])
+    if indicator
+        # The distance from the approximation down to each plane is zero for
+        # the plane the point is assigned to. The distance is a variable of
+        # its own, so that the limit of the tightening, which is a valid
+        # big-M value, is a bound on a single variable. Solvers use such
+        # bounds to strengthen the indicator constraints, and for solvers
+        # without indicator constraints a bridge in MathOptInterface turns
+        # them into big-M constraints with the bounds as big-M values.
+        𝑠 = m[:𝑠] = @variable(m, [𝒫, 𝒦], lower_bound = 0)
+        for p ∈ 𝒫, k ∈ 𝒦
+            isfinite(Mᵐᵃˣ[p]) && set_upper_bound(𝑠[p, k], Mᵐᵃˣ[p])
+            @constraint(
+                m,
+                𝑧̂[p] - sum(a[j, k] * x[p][j] for j ∈ ℐₚ) - b[k] == 𝑠[p, k]
+            )
+            @constraint(m, 𝑢[p, k] --> {𝑠[p, k] ≤ 0})
+        end
+    else
+        for p ∈ 𝒫, k ∈ 𝒦
+            @constraint(m, 𝑧̂[p] ≥ sum(a[j, k] * x[p][j] for j ∈ ℐₚ) + b[k])
+        end
+        @constraint(
+            m,
+            bigM[p ∈ 𝒫, k ∈ 𝒦],
+            𝑧̂[p] ≤
+            sum(a[j, k] * x[p][j] for j ∈ ℐₚ) + b[k] + Mᵖ[p] * (1 - 𝑢[p, k])
+        )
     end
-    @constraint(
-        m,
-        bigM[p ∈ 𝒫, k ∈ 𝒦],
-        𝑧̂[p] ≤
-        sum(a[j, k] * x[p][j] for j ∈ ℐₚ) + b[k] + Mᵖ[p] * (1 - 𝑢[p, k])
-    )
 
     if isnothing(start)
         # Workaround for infeasibility (really unbounded?) when options.strict == :none.
@@ -214,7 +244,8 @@ function _milp(
     # plane that is not active, the big-M may cut off better solutions. Then
     # the big-M values are doubled and the problem is solved again, as long as
     # this improves the objective. Values at the limit Mᵐᵃˣ of the tightening
-    # are valid, and not increased.
+    # are valid, and not increased. With indicator constraints there are no
+    # big-M values, and the problem is solved once.
     #
     # With more than two variables the values come from the start only, and
     # too small values do not always show as a tight constraint: the solver
@@ -222,6 +253,7 @@ function _milp(
     # not optimal. There the values are doubled until the objective no longer
     # improves, which takes at least one more solve.
     verify = D > 2
+    indicator && (rounds = 0)
     t₀ = time()
     objᵖʳᵉᵛ = Inf
     status = MOI.OPTIMIZE_NOT_CALLED
@@ -250,6 +282,14 @@ function _milp(
         iteration == 0 || obj < objᵖʳᵉᵛ - 1e-4 * abs(objᵖʳᵉᵛ) - 1e-9 || break
         objᵖʳᵉᵛ = obj
 
+        if indicator
+            # A reformulation of the indicator constraints with large big-M
+            # values (by the solver or by MathOptInterface) can leave them
+            # violated, within the integrality tolerance of the solver
+            _indicators_hold(m) ||
+                @warn "The indicator constraints in MILP are violated in the solution of the solver, the approximation may not be optimal. Consider formulation = :bigM or a solver with indicator constraints."
+            break
+        end
         if verify
             any(p -> Mᵖ[p] < Mᵐᵃˣ[p], 𝒫) || break
         else
@@ -297,8 +337,19 @@ function _milp(
         big_M_rounds = big_M_rounds,
         solve_time = time() - t₀,
         tightened = isnothing(tight) ? :none : tighten,
+        formulation = formulation,
     )
     return [value(a[j, k]) for j ∈ ℐₚ, k ∈ 𝒦], [value(b[k]) for k ∈ 𝒦], details
+end
+
+# Whether every point is on a plane it is assigned to, in the solution of the
+# formulation with indicator constraints
+function _indicators_hold(m; tol = 1e-5)
+    𝑠, 𝑢 = value.(m[:𝑠]), value.(m[:𝑢])
+    return all(
+        any(𝑢[p, k] > 0.5 && 𝑠[p, k] ≤ tol for k ∈ axes(𝑢, 2)) for
+        p ∈ axes(𝑢, 1)
+    )
 end
 
 # Points where a big-M constraint is tight for a plane that is not active
@@ -318,6 +369,11 @@ function _validate(options::MILP)
     options.tighten ∈ (:none, :bounds, :points) || throw(
         ArgumentError(
             "MILP requires tighten to be :none, :bounds or :points, got :$(options.tighten)",
+        ),
+    )
+    options.formulation ∈ (:bigM, :indicator) || throw(
+        ArgumentError(
+            "MILP requires formulation to be :bigM or :indicator, got :$(options.formulation)",
         ),
     )
     options.planes ≥ 1 || throw(ArgumentError("MILP requires planes ≥ 1"))
@@ -456,6 +512,11 @@ function _set_milp_start(m, start, metric; multiple = false)
                 k == start.active[p] ||
                 (multiple && ẑₚ - _plane_value(start, p, k) ≤ _MILP_ACTIVE_TOL)
             set_start_value(𝑢[p, k], on ? 1.0 : 0.0)
+            # The distances down to the planes, with indicator constraints
+            haskey(m, :𝑠) && set_start_value(
+                m[:𝑠][p, k],
+                on ? 0.0 : max(start.below[p, k], 0.0),
+            )
         end
     end
     if metric == :max

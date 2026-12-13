@@ -188,6 +188,11 @@ end
             MILP(; optimizer, metric = :rms),
         )
         @test_throws ArgumentError approx(fe, Convex(), MILP(; optimizer, planes = 0))
+        @test_throws ArgumentError approx(
+            fe,
+            Convex(),
+            MILP(; optimizer, formulation = :sos),
+        )
     end
 
     @testset "Invariance to scaling of the data" begin
@@ -610,5 +615,52 @@ end
             MILP(; optimizer, planes = 3, metric = :l1, tighten = :points),
         )
         @test r.error ≤ 1e-6
+    end
+
+    # Indicator constraints instead of big-M constraints. HiGHS has no
+    # indicator constraints, so they are reformulated by MathOptInterface
+    # from the bounds of the tightening.
+    @testset "Indicator constraints" begin
+        for fe ∈ cases, metric ∈ (:l1, :max), strict ∈ (:none, :outer, :inner)
+            obj = map((
+                (:bigM, :bounds),
+                (:indicator, :bounds),
+                (:indicator, :points),
+            )) do (formulation, tighten)
+                options = MILP(;
+                    optimizer,
+                    planes = 3,
+                    metric,
+                    strict,
+                    tighten,
+                    formulation,
+                )
+                a, b, details = PWA._milp(fe, options)
+                @test details.formulation == formulation
+                @test details.tightened == tighten
+                formulation == :indicator && @test details.big_M_rounds == 0
+                v = planevalues(a, b, fe)
+                e = vec(maximum(v; dims = 2)) .- fe.values
+                strict == :outer && @test maximum(e) ≤ 1e-6
+                strict == :inner && @test minimum(e) ≥ -1e-6
+                return metric == :l1 ? sum(abs, e) : maximum(abs, e)
+            end
+            @test obj[1] ≈ obj[2] rtol = 1e-3 atol = 1e-6
+            @test obj[1] ≈ obj[3] rtol = 1e-3 atol = 1e-6
+        end
+
+        # Through the interface
+        fe = cases[1]
+        for metric ∈ (:l1, :max)
+            r = map((:bigM, :indicator)) do formulation
+                return fit(
+                    fe,
+                    Convex(),
+                    MILP(; optimizer, planes = 3, metric, formulation),
+                )
+            end
+            @test r[2].details.formulation == :indicator
+            @test r[1].error ≈ r[2].error rtol = 1e-3 atol = 1e-6
+        end
     end
 end

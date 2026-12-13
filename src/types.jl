@@ -190,6 +190,17 @@ also skipped for data sets where enumerating the subsets is too much work, or
 where the points do not span all dimensions; `tightened` in the details of the
 [`FitResult`](@ref) reports what was done.
 
+With `formulation = :indicator`, the big-M constraints are replaced by indicator
+constraints, so that no heuristic big-M values are needed and the problem is
+solved once. The limits of the tightening are given to the solver as bounds.
+This is intended for solvers with native indicator constraints (e.g. Gurobi,
+Xpress, CPLEX, SCIP). For other solvers (e.g. HiGHS), MathOptInterface
+reformulates the indicator constraints to big-M constraints with the limits of
+the tightening as big-M values, which requires the tightening. These limits can
+be very large, in particular with more than two variables, and the result is
+then unreliable; a warning is given if the solution violates the indicator
+constraints.
+
 For a difference of convex approximation, see [`DC`](@ref), the concave part
 has `concave_planes` planes (default: the same as `planes`).
 """
@@ -202,6 +213,7 @@ has `concave_planes` planes (default: the same as `planes`).
     optimizer::T
     warmstart::Bool = true
     tighten::Symbol = :bounds
+    formulation::Symbol = :bigM
 end
 
 """
