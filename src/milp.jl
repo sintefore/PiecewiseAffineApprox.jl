@@ -159,6 +159,13 @@ function _milp(
     # plane that is not active, the big-M may cut off better solutions. Then
     # the big-M values are doubled and the problem is solved again, as long as
     # this improves the objective.
+    #
+    # With more than two variables the values come from the start only, and
+    # too small values do not always show as a tight constraint: the solver
+    # can end in a solution where no big-M constraint is tight, that is still
+    # not optimal. There the values are doubled until the objective no longer
+    # improves, which takes at least one more solve.
+    verify = D > 2
     t₀ = time()
     objᵖʳᵉᵛ = Inf
     status = MOI.OPTIMIZE_NOT_CALLED
@@ -187,8 +194,7 @@ function _milp(
         iteration == 0 || obj < objᵖʳᵉᵛ - 1e-4 * abs(objᵖʳᵉᵛ) - 1e-9 || break
         objᵖʳᵉᵛ = obj
 
-        tight = _tight_big_M_points(m, x, Mᵖ)
-        isempty(tight) && break
+        verify || !isempty(_tight_big_M_points(m, x, Mᵖ)) || break
         if iteration == rounds || time() - t₀ ≥ options.maxtime
             @warn "The big-M values in MILP may cut off the optimal solution"
             break

@@ -174,7 +174,9 @@ The problem is solved on data scaled to the unit box, so the result does not
 depend on the units of the data. The big-M values in the formulation are
 heuristic. If they may cut off the optimal solution, i.e. a big-M constraint is
 tight for a plane that is not active, they are doubled and the problem is solved
-again as long as this improves the objective, within the total time `maxtime`.
+again as long as this improves the objective, within the total time `maxtime`. With
+more than two variables, they are doubled until the objective no longer
+improves.
 
 For a difference of convex approximation, see [`DC`](@ref), the concave part
 has `concave_planes` planes (default: the same as `planes`).

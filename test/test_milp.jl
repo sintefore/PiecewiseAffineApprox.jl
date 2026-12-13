@@ -158,6 +158,21 @@ end
         )
     end
 
+    @testset "Too small big-M in three dimensions" begin
+        # The big-M values from the start cut off the optimum, without a
+        # tight big-M constraint in the solution of the first solve
+        rng = StableRNG(2)
+        pts = [(2rand(rng) - 1, 2rand(rng) - 1, 2rand(rng) - 1) for _ ∈ 1:14]
+        z = [a^2 + 0.5b^2 + c^2 + 0.3a * b for (a, b, c) ∈ pts]
+        fe, _ = PWA._normalize(FunctionEvaluations(pts, z))
+        options = MILP(; optimizer, planes = 3, metric = :l1)
+        _, _, reference =
+            PWA._milp(fe, options; Mᵖ = fill(50.0, length(pts)), rounds = 0)
+        _, _, details = PWA._milp(fe, options)
+        @test details.big_M_rounds ≥ 1
+        @test details.objective ≈ reference.objective rtol = 1e-3
+    end
+
     @testset "Validation" begin
         fe = FunctionEvaluations(Tuple.(x), x .^ 2)
         @test_throws ArgumentError approx(
