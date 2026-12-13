@@ -59,8 +59,13 @@ an optimization problem, each trial first refines its partition of the points wi
 closed form least squares, and then for at most five iterations with the requested
 fit, which is both faster and better than the requested fit alone.
 
+`planes` is an upper bound. At the end of each trial, planes are removed one at a
+time while that lowers the error (with the remaining planes refitted). This
+matters for data that is not convex, e.g. partly concave: there the best convex
+fit may have fewer planes, which the partition refinement alone does not find.
+
 For a difference of convex approximation, see [`DC`](@ref), the concave part
-has `concave_planes` planes (default: the same as `planes`).
+has at most `concave_planes` planes (default: the same as `planes`).
 """
 @kwdef struct Cluster{T,R<:AbstractRNG} <: ApproximationAlgorithm
     planes::Int = defaultplanes()
