@@ -387,6 +387,9 @@ function Plane(a::Tuple{Vararg{Real,D}}, b::Real) where {D}
     return Plane{D,T}(a, b)
 end
 Plane{D}(a::Tuple{Vararg{Real,D}}, b::Real) where {D} = Plane(a, b)
+function Plane{D}(a::AbstractVector{<:Real}, b::Real) where {D}
+    return Plane{D}(ntuple(i -> a[i], Val(D)), b)
+end
 Plane(a::AbstractVector{<:Real}, b::Real) = Plane(Tuple(a), b)
 Plane(a::Real, b::Real) = Plane((a,), b)
 
@@ -470,7 +473,10 @@ function _check_domain(domain, D)
     )
     box = [(Float64(b[1]), Float64(b[2])) for b ∈ domain]
     all(b -> isfinite(b[1]) && isfinite(b[2]) && b[1] ≤ b[2], box) || throw(
-        ArgumentError("The domain must be finite with lower ≤ upper, got $domain"),
+        ArgumentError(
+            "The domain must be finite with lower ≤ upper, got " *
+            join(("($(b[1]), $(b[2]))" for b ∈ box), ", "),
+        ),
     )
     return box
 end
@@ -645,4 +651,6 @@ function Base.show(io::IO, ::MIME"text/plain", f::DCFunc)
 end
 
 _addplane!(pwa::PWAFunc{C,D}, p::Plane{D}) where {C,D} = push!(pwa.planes, p)
-_addplane!(pwa::PWAFunc, α, β) = push!(pwa.planes, Plane(α, β))
+function _addplane!(pwa::PWAFunc{C,D}, α, β) where {C,D}
+    return push!(pwa.planes, Plane{D}(α, β))
+end

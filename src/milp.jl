@@ -5,7 +5,7 @@ function _fit(options::MILP, input::FunctionEvaluations{D}) where {D}
     # and margins independent of the scale of the data
     normalized, n = _normalize(input)
     a, b, details = _milp(normalized, options)
-    pwa = PWAFunc{Convex,D}([Plane(Tuple(a[:, k]), b[k]) for k ∈ axes(a, 2)])
+    pwa = PWAFunc{Convex,D}([Plane{D}(a[:, k], b[k]) for k ∈ axes(a, 2)])
     return _denormalize(pwa, n), details
 end
 
@@ -27,10 +27,6 @@ function _milp(
     symmetry = true,
 ) where {D}
     x = input.points
-    z = input.values
-    𝒫 = eachindex(x)
-    𝒦 = 1:options.planes
-    ℐₚ = 1:D
 
     # A heuristic solution is used as a start for the solver, to bound the
     # deviation of the approximation from the data, and to make sure that the
@@ -40,7 +36,7 @@ function _milp(
     # Big-M for each point, bounding the distance from the approximation down to
     # the planes that are not active in the point
     Mᵖ = if !isnothing(Mᵖ)
-        copy(Mᵖ)
+        collect(Float64, Mᵖ)
     elseif D ≤ 2
         2 .* _linear_big_M_points(input)
     elseif !isnothing(start)
@@ -55,8 +51,27 @@ function _milp(
     if !isnothing(start)
         Mᵖ = max.(Mᵖ, start.gap)
     end
+    return _milp(input, options, start, Mᵖ, rounds, symmetry)
+end
 
-    m = Model()
+# The model and solve of _milp, with the start and the initial big-M values Mᵖ
+# (modified in place). A method of its own so that variables captured by the
+# container constraints are not reassigned (Core.Box).
+function _milp(
+    input::FunctionEvaluations{D},
+    options::MILP,
+    start,
+    Mᵖ::Vector{Float64},
+    rounds,
+    symmetry,
+) where {D}
+    x = input.points
+    z = input.values
+    𝒫 = eachindex(x)
+    𝒦 = 1:options.planes
+    ℐₚ = 1:D
+
+    m = jump_model(options.optimizer)
 
     @variable(m, 𝑧̂[𝒫])
     @variable(m, a[ℐₚ, 𝒦])
@@ -64,6 +79,7 @@ function _milp(
 
     @variable(m, 𝑢[𝒫, 𝒦], Bin)
 
+    𝑡 = nothing
     if options.metric == :l2
         @objective(m, Min, sum((z[p] - 𝑧̂[p])^2 for p ∈ 𝒫))
     elseif options.metric == :max
@@ -138,10 +154,12 @@ function _milp(
         # the active plane can be required to be nondecreasing along x, i.e.
         # the points of each plane are consecutive.
         order = sortperm(𝒫; by = p -> x[p][1])
+        # (Written as one sum: a sum on each side gives MutableArithmetics a
+        # call on two unions of expression types, which is not trim-safe.)
         for i ∈ 2:length(order), k ∈ 1:options.planes-1
             @constraint(
                 m,
-                sum(𝑢[order[i], l] for l ∈ 1:k) ≤ sum(𝑢[order[i-1], l] for l ∈ 1:k)
+                sum(𝑢[order[i], l] - 𝑢[order[i-1], l] for l ∈ 1:k) ≤ 0
             )
         end
     end
@@ -150,10 +168,8 @@ function _milp(
     # HiGHS in tests, and is not done.
 
     if !isnothing(start)
-        _set_milp_start(m, start, options.metric)
+        _set_milp_start(start, a, b, 𝑧̂, 𝑢, 𝑡)
     end
-
-    set_optimizer(m, options.optimizer)
 
     # The big-M values are heuristic. If a big-M constraint is tight for a
     # plane that is not active, the big-M may cut off better solutions. Then
@@ -187,7 +203,14 @@ function _milp(
         iteration == 0 || obj < objᵖʳᵉᵛ - 1e-4 * abs(objᵖʳᵉᵛ) - 1e-9 || break
         objᵖʳᵉᵛ = obj
 
-        tight = _tight_big_M_points(m, x, Mᵖ)
+        tight = _tight_big_M_points(
+            x,
+            Mᵖ,
+            value.(a),
+            value.(b),
+            value.(𝑧̂),
+            value.(𝑢),
+        )
         isempty(tight) && break
         if iteration == rounds || time() - t₀ ≥ options.maxtime
             @warn "The big-M values in MILP may cut off the optimal solution"
@@ -227,9 +250,9 @@ function _milp(
     return [value(a[j, k]) for j ∈ ℐₚ, k ∈ 𝒦], [value(b[k]) for k ∈ 𝒦], details
 end
 
-# Points where a big-M constraint is tight for a plane that is not active
-function _tight_big_M_points(m, x, Mᵖ; tol = 1e-6)
-    a, b, 𝑧̂, 𝑢 = value.(m[:a]), value.(m[:b]), value.(m[:𝑧̂]), value.(m[:𝑢])
+# Points where a big-M constraint is tight for a plane that is not active, given
+# the solution values a, b, 𝑧̂ and 𝑢
+function _tight_big_M_points(x, Mᵖ, a, b, 𝑧̂, 𝑢; tol = 1e-6)
     D, K = size(a)
     return [
         p for p ∈ eachindex(x) if any(
@@ -257,11 +280,14 @@ function _milp_start(input::FunctionEvaluations{D}, options::MILP) where {D}
     x = input.points
     z = input.values
 
-    starts = [
-        _milp_start(input, options, planes) for
-        planes ∈ _heuristic_fits(input, options)
-    ]
-    start = starts[argmin([s.obj for s ∈ starts])]
+    # The first of the best starts (a loop: a comprehension or argmin over the
+    # starts is not inferred)
+    fits = _heuristic_fits(input, options)
+    start = _planes_start(input, options, fits[1])
+    for planes ∈ fits[2:end]
+        s = _planes_start(input, options, planes)
+        s.obj < start.obj && (start = s)
+    end
     active = start.active
 
     if D == 1
@@ -289,7 +315,11 @@ end
 
 # The start from the given planes, adjusted to satisfy options.strict, with its
 # objective value obj
-function _milp_start(input::FunctionEvaluations{D}, options::MILP, planes) where {D}
+function _planes_start(
+    input::FunctionEvaluations{D},
+    options::MILP,
+    planes,
+) where {D}
     x = input.points
     z = input.values
     K = options.planes
@@ -337,7 +367,7 @@ function _heuristic_fits(input::FunctionEvaluations{D}, options::MILP) where {D}
     K = options.planes
     X = [p[i] for i ∈ 1:D, p ∈ x]
     cluster = Cluster(; planes = K, rng = Random.Xoshiro(42))
-    fits = [_convex_linearization_mb(X, z, cluster).planes]
+    fits = [_convex_linearization_mb(Val(D), X, z, cluster).planes]
     if D == 1 && length(unique(p[1] for p ∈ x)) ≥ 2
         interpol = Interpol(;
             planes = K,
@@ -349,8 +379,10 @@ function _heuristic_fits(input::FunctionEvaluations{D}, options::MILP) where {D}
     return fits
 end
 
-function _set_milp_start(m, start, metric)
-    a, b, 𝑧̂, 𝑢 = m[:a], m[:b], m[:𝑧̂], m[:𝑢]
+# The variables are passed rather than read from the model (m[:a]), whose
+# object dictionary holds them as `Any`. 𝑡 is `nothing` for metric = :l2, a
+# variable for :max and a vector of variables for :l1.
+function _set_milp_start(start, a, b, 𝑧̂, 𝑢, 𝑡)
     for k ∈ axes(start.a, 2)
         for j ∈ axes(start.a, 1)
             set_start_value(a[j, k], start.a[j, k])
@@ -363,14 +395,18 @@ function _set_milp_start(m, start, metric)
             set_start_value(𝑢[p, k], k == start.active[p] ? 1.0 : 0.0)
         end
     end
-    if metric == :max
-        set_start_value(m[:𝑡], maximum(abs, start.e))
-    elseif metric == :l1
-        for (p, eₚ) ∈ enumerate(start.e)
-            set_start_value(m[:𝑡][p], abs(eₚ))
-        end
-    end
+    _set_deviation_start(𝑡, start.e)
     return
+end
+
+_set_deviation_start(::Nothing, e) = nothing
+function _set_deviation_start(𝑡::AbstractVariableRef, e)
+    return set_start_value(𝑡, maximum(abs, e))
+end
+function _set_deviation_start(𝑡::AbstractVector, e)
+    for (p, eₚ) ∈ enumerate(e)
+        set_start_value(𝑡[p], abs(eₚ))
+    end
 end
 
 # Utility function to find the value of a hyperplane at the point x

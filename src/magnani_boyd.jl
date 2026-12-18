@@ -1,5 +1,6 @@
 
 function _convex_linearization_mb_single(
+    dims::Val,
     X::Matrix,
     z::Vector,
     K,
@@ -12,20 +13,20 @@ function _convex_linearization_mb_single(
 )
     𝒫 = _random_partition(rng, X, K)
     if strict == :none && metric ∈ (:l2, :rms)
-        pwa = _refine_partition(X, z, 𝒫, lᵐᵃˣ, metric, optimizer, strict)
+        pwa = _refine_partition(dims, X, z, 𝒫, lᵐᵃˣ, metric, optimizer, strict)
     else
         # Two phases: the partition is first refined with closed form least
         # squares, which is fast and moves the planes smoothly, and then for a
         # few iterations with the requested fit. This is both faster and better
         # than the requested fit alone, whose solutions at vertices of the
         # feasible region tend to get stuck in limit cycles early.
-        pwa₁ = _refine_partition(X, z, 𝒫, lᵐᵃˣ, :l2, nothing, :none)
+        pwa₁ = _refine_partition(dims, X, z, 𝒫, lᵐᵃˣ, :l2, nothing, :none)
         𝒫 = _update_partition(X, pwa₁)
         l = min(lᵐᵃˣ, polish)
-        pwa = _refine_partition(X, z, 𝒫, l, metric, optimizer, strict)
+        pwa = _refine_partition(dims, X, z, 𝒫, l, metric, optimizer, strict)
     end
     e = approximation_error(pwa, X, z, metric)
-    fit(q) = _fit_planes(X, z, q, metric, optimizer, strict)
+    fit(q) = _fit_planes(dims, X, z, q, metric, optimizer, strict)
     pwa, e = _prune(X, z, pwa, e, fit, metric)
     return e => pwa
 end
@@ -33,7 +34,12 @@ end
 # Finds a pwa convex approximation for the provided data
 # X is a matrix with a column for each data point and z is a vector with the 
 # corresponding function values
-function _convex_linearization_mb(X::Matrix, z::Vector, options::Cluster)
+function _convex_linearization_mb(
+    dims::Val,
+    X::Matrix,
+    z::Vector,
+    options::Cluster,
+)
     @assert(size(X, 2) == length(z))
 
     Nᵗʳ = options.trials    # Number of trials
@@ -55,6 +61,7 @@ function _convex_linearization_mb(X::Matrix, z::Vector, options::Cluster)
 
     # A single trial; several trials are run through Restart, see _fit
     e, pwa = _convex_linearization_mb_single(
+        dims,
         X,
         z,
         K,
@@ -119,6 +126,7 @@ end
 # metric). Only fits to complete partitions are considered, to retain the
 # properties given by strict.
 function _refine_partition(
+    dims::Val{D},
     X,
     z,
     𝒫,
@@ -128,8 +136,8 @@ function _refine_partition(
     strict;
     refill = true,
     minvar = 1e-4,
-)
-    D, N = size(X)
+) where {D}
+    N = size(X, 2)
     K = length(𝒫)
     determined = _determined_test(X, minvar)
     𝒫 = filter(determined, 𝒫)
@@ -140,11 +148,11 @@ function _refine_partition(
         # least squares fits to the remaining ones, so that the partition is
         # complete. A fit to an incomplete partition would not hold strict at
         # the missing points.
-        ls = _fit_planes(X, z, 𝒫, :l2, nothing, :none)
+        ls = _fit_planes(dims, X, z, 𝒫, :l2, nothing, :none)
         𝒫 = filter!(!isempty, _update_partition(X, ls))
     end
     refill && _refill!(𝒫, X, ones(N), K, determined)
-    fit(q) = _fit_planes(X, z, q, metric, optimizer, strict)
+    fit(q) = _fit_planes(dims, X, z, q, metric, optimizer, strict)
 
     pwaᵇᵉˢᵗ = fit(𝒫)
     eᵇᵉˢᵗ = approximation_error(pwaᵇᵉˢᵗ, X, z, metric)
@@ -171,7 +179,7 @@ function _refine_partition(
             filter!(p -> !isempty(p), 𝒫ⁿᵉʷ)
         end
         if refill && length(𝒫ⁿᵉʷ) < K
-            r = [evaluate(active, x) - z[i] for (i, x) ∈ enumerate(eachcol(X))]
+            r = _residuals(active, X, z)
             w = metric ∈ (:l2, :rms) ? r .^ 2 : abs.(r)
             _refill!(𝒫ⁿᵉʷ, X, w, K, determined)
         end
@@ -213,8 +221,8 @@ end
 # Fit a plane to each subset of the partition 𝒫. For strict = :outer, all planes
 # are required to lie below all data points, so that the pwa function is an outer
 # approximation also when the partition has not converged.
-function _fit_planes(X, z, 𝒫, metric, optimizer, strict)
-    pwa = PWAFunc{Convex,size(X, 1)}()
+function _fit_planes(::Val{D}, X, z, 𝒫, metric, optimizer, strict) where {D}
+    pwa = PWAFunc{Convex,D}()
     for p ∈ 𝒫
         a, b = _local_fit(X[:, p], z[p], metric, optimizer, strict, X, z)
         _addplane!(pwa, a, b)
@@ -266,8 +274,16 @@ function _split_principal(X, p)
     Xc = X[:, p] .- mean(X[:, p], dims = 2)
     d = eigen(Symmetric(Xc * Xc')).vectors[:, end]
     s = vec(d' * Xc)
-    m = median(s)
+    m = _median(s)
     return p[s .< m], p[s .>= m]
+end
+
+# The median of a nonempty vector. (Statistics.median builds its error message
+# for an empty vector with `repr`, which is not trim-safe.)
+function _median(s)
+    v = sort(s)
+    n = length(v)
+    return (v[(n+1)÷2] + v[n÷2+1]) / 2
 end
 
 # Finds the hypeplane best fitting the given subset of points 
@@ -282,7 +298,7 @@ function _local_fit(X̄, z̄, metric, optimizer, strict, Xᵒ = X̄, zᵒ = z̄)
     M, N = size(X̄)
 
     # Create an optimization model to find the best a and b such that  ax + b ≈ z
-    m = Model()
+    m = jump_model(optimizer)
 
     if Threads.nthreads() > 1
         # Use threading for individual problems, avoid oversubscribing by limiting threads for each problem
@@ -317,7 +333,7 @@ function _local_fit(X̄, z̄, metric, optimizer, strict, Xᵒ = X̄, zᵒ = z̄)
         end
     elseif metric == :l1
         @variable(m, t[1:N])
-        obj = sum(t[i] for i ∈ 1:N)
+        obj = sum(t)
         for i ∈ 1:N
             @constraint(m, t[i] ≥ (z̄[i] - ẑ[i]))
             @constraint(m, t[i] ≥ (ẑ[i] - z̄[i]))
@@ -330,7 +346,6 @@ function _local_fit(X̄, z̄, metric, optimizer, strict, Xᵒ = X̄, zᵒ = z̄)
 
     @objective(m, Min, obj)
 
-    set_optimizer(m, optimizer)
     set_silent(m)
     optimize!(m)
 
@@ -376,6 +391,11 @@ function _update_partition(X, pwa)
     return 𝒫
 end
 
+# The deviations of pwa from the values z at the points (columns of X)
+function _residuals(pwa, X, z)
+    return [evaluate(pwa, x) - z[i] for (i, x) ∈ enumerate(eachcol(X))]
+end
+
 function _fit(a::Cluster, input::FunctionEvaluations{D}) where {D}
     if a.trials > 1
         # The trials are restarts of single trials with seeded generators
@@ -386,6 +406,6 @@ function _fit(a::Cluster, input::FunctionEvaluations{D}) where {D}
     # Work on whitened points to make the heuristic invariant to affine
     # transformations of the input (Magnani & Boyd, Sect. 1.3)
     normalized, n = _normalize(input; whiten = true, values = false)
-    pwa = _convex_linearization_mb(_matrix(normalized), input.values, a)
+    pwa = _convex_linearization_mb(Val(D), _matrix(normalized), input.values, a)
     return _denormalize(pwa, n)
 end
