@@ -965,7 +965,8 @@ function _nearest_neighbours(X, n)
     Y = X .* [rᵢ > 0 ? 1 / rᵢ : 1.0 for rᵢ ∈ r]
     return map(1:N) do k
         d = [sum(abs2, Y[:, l] .- Y[:, k]) for l ∈ 1:N]
-        return [l for l ∈ partialsortperm(d, 1:min(N, n + 1)) if l != k]
+        # (sortperm: partialsortperm's keyword arguments are not trim-safe)
+        return [l for l ∈ sortperm(d)[1:min(N, n + 1)] if l != k]
     end
 end
 
