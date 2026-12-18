@@ -65,8 +65,9 @@ Outside of `add_pwaformulation`, `x` is returned unchanged.
 """
 function record!(m, x)
     data = get(m.ext, :PWL, nothing)
-    if data isa PWLData && !isnothing(data.recording)
-        _push_record!(data.recording, x)
+    if data isa PWLData
+        r = data.recording
+        r isa PWAFormulation && _push_record!(r, x)
     end
     return x
 end
@@ -242,7 +243,7 @@ function _add_pwaformulation(
     kwargs...,
 )
     initPWL!(m)
-    data = m.ext[:PWL]
+    data = m.ext[:PWL]::PWLData
     isnothing(data.recording) ||
         error("A function cannot be added while another function is added")
     data.counter += 1
@@ -256,8 +257,12 @@ function _add_pwaformulation(
     )
     nv, nc = _counts(m)
     data.recording = record
+    # (the output is returned from `output`, whose type is inferred, rather
+    # than from the record, whose field has type Any)
+    local output
     try
-        record.output[] = _pwaffine!(m, x, f, label; kwargs...)
+        output = _pwaffine!(m, x, f, label; kwargs...)
+        record.output[] = output
     catch
         data.recording = nothing
         JuMP.delete(m, record)
@@ -266,7 +271,7 @@ function _add_pwaformulation(
         data.recording = nothing
     end
     _check_record(m, record, nv, nc)
-    return record.output[], record
+    return output, record
 end
 
 # The number of variables and constraints of the model, without variable
@@ -376,7 +381,7 @@ function _clean(pwa::PWAFunc{C,D,T}, box) where {C,D,T}
     )
     planes = map(pwa.planes) do p
         a = _clean_coefficients!(collect(p.α), w, scale)
-        return Plane{D,T}(Tuple(a), p.β)
+        return Plane{D,T}(_tuple(a, Val(D)), p.β)
     end
     return PWAFunc{C,D,T}(planes, pwa.domain)
 end
@@ -1069,18 +1074,25 @@ function _dc_formulation_1d!(
     B = _dc_binary_kinks(slope, direction)
     isempty(B) && return
     y = record!(m, @variable(m, [s ∈ B], Bin, base_name = "_y_$(name)"))
-    record!(m, @constraint(
-        m,
-        [s ∈ B, j ∈ S; j ≥ s],
-        Δ[j] ≤ width[j] * y[s],
-        base_name = "pwa_$(name)_Δempty"
-    ))
-    record!(m, @constraint(
-        m,
-        [s ∈ B, j ∈ S; j < s],
-        Δ[j] ≥ width[j] * y[s],
-        base_name = "pwa_$(name)_Δfull"
-    ))
+    # In the order and with the names of the containers [s ∈ B, j ∈ S; j ≥ s]
+    # and [s ∈ B, j ∈ S; j < s], which JuMP builds as sparse containers with
+    # run-time type inference, which is not trim-safe
+    for s ∈ B, j ∈ S
+        j ≥ s || continue
+        record!(m, @constraint(
+            m,
+            Δ[j] ≤ width[j] * y[s],
+            base_name = "pwa_$(name)_Δempty[$s,$j]"
+        ))
+    end
+    for s ∈ B, j ∈ S
+        j < s || continue
+        record!(m, @constraint(
+            m,
+            Δ[j] ≥ width[j] * y[s],
+            base_name = "pwa_$(name)_Δfull[$s,$j]"
+        ))
+    end
     return
 end
 
