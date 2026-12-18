@@ -713,7 +713,7 @@ function _select_interpol(a::Interpol, input::FunctionEvaluations{1}, x)
     K = min(a.planes, N - 1)
     _check_size(N, K)
     adjust = a.adjust == :breakpoints ? :values : a.adjust
-    inner = with(a; planes = K, selection = :none, adjust)
+    inner = _Plain(with(a; planes = K, selection = :none, adjust))
     s = Select(
         inner;
         criterion = a.selection,
@@ -723,6 +723,13 @@ function _select_interpol(a::Interpol, input::FunctionEvaluations{1}, x)
     )
     pwa, details = _unwrap(_fit(s, input))
     a.adjust == :breakpoints || return pwa, details
-    refit = with(a; planes = _planes(pwa), selection = :none)
+    refit = _Plain(with(a; planes = _planes(pwa), selection = :none))
     return _fit(refit, input), details
+end
+
+
+# Interpol without selection, a candidate of the selection
+function _fit(w::_Plain{<:Interpol}, input::FunctionEvaluations{1})
+    x = [p[1] for p ∈ input.points]
+    return _convex_linearization_ipol(x, input.values, w.a)
 end

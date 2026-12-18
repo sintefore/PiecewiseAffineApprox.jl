@@ -424,7 +424,9 @@ function _fit(s::Select, data::FunctionEvaluations{D}) where {D}
         scores = vec(mean(E, dims = 1))
         se = vec(std(E, dims = 1)) ./ sqrt(F)
         kᵐⁱⁿ = argmin(scores)
-        findfirst(≤(scores[kᵐⁱⁿ] + se[kᵐⁱⁿ]), scores), nothing
+        # (found at kᵐⁱⁿ at the latest; `something` makes k an Int)
+        something(findfirst(≤(scores[kᵐⁱⁿ] + se[kᵐⁱⁿ]), scores), kᵐⁱⁿ),
+        nothing
     else
         fits = [fitp(p, data) for p ∈ 1:K]
         e = [approximation_error(f, data, s.metric) for f ∈ fits]
@@ -546,6 +548,55 @@ function with(r::Restart; options...)
     return isempty(outer) ? r : Restart(; _fields(r)..., outer...)
 end
 
+# An algorithm without the wrapper that its options can add (the selection of
+# Interpol, the restarts of Cluster), for the candidates and trials of that
+# wrapper. A type of its own, since for the algorithm itself, with the option
+# in a field, the compiler cannot rule out that the fit of a candidate wraps
+# again: the recursion would make the type of the fits unknown, and the fit
+# not trim-safe. The algorithm implements `_fit` for `_Plain{A}`.
+struct _Plain{A<:ApproximationAlgorithm} <: ApproximationAlgorithm
+    a::A
+end
+planes(w::_Plain) = planes(w.a)
+concave_planes(w::_Plain) = concave_planes(w.a)
+metric(w::_Plain) = metric(w.a)
+strict(w::_Plain) = strict(w.a)
+optimizer(w::_Plain) = optimizer(w.a)
+supported_metrics(w::_Plain) = supported_metrics(w.a)
+supported_strict(w::_Plain) = supported_strict(w.a)
+supported_dimensions(w::_Plain) = supported_dimensions(w.a)
+requires_convex_data(w::_Plain) = requires_convex_data(w.a)
+_has_rng(w::_Plain) = _has_rng(w.a)
+with(w::_Plain; options...) = _Plain(with(w.a; options...))
+Base.show(io::IO, w::_Plain) = show(io, w.a)
+
+# The fits of the trials, as (func, details), for the given seeds. With one
+# thread, the trials run one after the other. With more, the first trial runs
+# in the current task and the others in tasks of their own; the results of
+# the tasks have the type of the first, as the trials only differ in the seed
+# of the generator. Without tasks, and with the type of the results known to
+# the compiler, a static (`juliac --trim=safe`) program built without threads
+# runs the same trials.
+function _trials(inner::ApproximationAlgorithm, data, seeds)
+    trial(i) = _unwrap(_fit(with(inner; rng = StableRNG(seeds[i])), data))
+    if Threads.nthreads() == 1 || length(seeds) == 1
+        return [trial(i) for i ∈ eachindex(seeds)]
+    end
+    tasks = [@spawn trial(i) for i ∈ 2:length(seeds)]
+    first = trial(1)
+    fits = [first]
+    for task ∈ tasks
+        f = try
+            fetch(task)
+        catch e
+            # Report the error of the trial rather than the failure of the task
+            e isa TaskFailedException ? throw(e.task.result) : rethrow()
+        end
+        push!(fits, f::typeof(first))
+    end
+    return fits
+end
+
 function Base.show(io::IO, r::Restart)
     return print(
         io,
@@ -574,18 +625,7 @@ function _fit(r::Restart, data::FunctionEvaluations)
     # One seed per trial up front, so that the result does not depend on how
     # the trials are scheduled across threads
     seeds = rand(r.rng, UInt64, r.trials)
-    tasks = [
-        @spawn _fit(with(r.inner; rng = StableRNG(seeds[i])), data) for
-        i ∈ 1:r.trials
-    ]
-    fits = map(tasks) do task
-        try
-            _unwrap(fetch(task))
-        catch e
-            # Report the error of the trial rather than the failure of the task
-            e isa TaskFailedException ? throw(e.task.result) : rethrow()
-        end
-    end
+    fits = _trials(r.inner, data, seeds)
     errors = [approximation_error(f, data, r.metric) for (f, _) ∈ fits]
     best = argmin(errors)
     @debug "Restart: best of $(r.trials) trials has error $(errors[best]) ($(r.metric))"

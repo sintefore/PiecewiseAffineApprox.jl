@@ -399,10 +399,16 @@ end
 function _fit(a::Cluster, input::FunctionEvaluations{D}) where {D}
     if a.trials > 1
         # The trials are restarts of single trials with seeded generators
-        single = with(a; trials = 1)
+        single = _Plain(with(a; trials = 1))
         r = Restart(single; trials = a.trials, rng = a.rng, metric = a.metric)
         return _fit(r, input)
     end
+    return _fit(_Plain(a), input)
+end
+
+# A single trial of Cluster
+function _fit(w::_Plain{<:Cluster}, input::FunctionEvaluations{D}) where {D}
+    a = w.a
     # Work on whitened points to make the heuristic invariant to affine
     # transformations of the input (Magnani & Boyd, Sect. 1.3)
     normalized, n = _normalize(input; whiten = true, values = false)
