@@ -391,6 +391,10 @@ function Plane{D}(a::AbstractVector{<:Real}, b::Real) where {D}
     return Plane{D}(ntuple(i -> a[i], Val(D)), b)
 end
 Plane(a::AbstractVector{<:Real}, b::Real) = Plane(Tuple(a), b)
+# A plane in D variables, with D given as a Val
+_plane(::Val{D}, a, b) where {D} = Plane{D}(a, b)
+# The first D elements of x as a tuple, with D given as a Val
+_tuple(x, ::Val{D}) where {D} = ntuple(i -> x[i], Val(D))
 Plane(a::Real, b::Real) = Plane((a,), b)
 
 Base.convert(::Type{Plane{D,T}}, p::Plane{D}) where {D,T} = Plane{D,T}(p.α, p.β)

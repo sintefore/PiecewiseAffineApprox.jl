@@ -189,7 +189,10 @@ function _full_order_pwa(f::FunctionEvaluations{D}, optimizer, metric) where {D}
     planes = if D == 1
         [_full_order_plane_1d(X, z, k, metric) for k ∈ eachindex(z)]
     else
-        [_full_order_plane(X, z, k, metric, optimizer) for k ∈ eachindex(z)]
+        [
+            _full_order_plane(X, z, k, metric, optimizer; dims = Val(D)) for
+            k ∈ eachindex(z)
+        ]
     end
     return PWAFunc{Convex,D}(planes)
 end
@@ -265,8 +268,17 @@ function _minimax_slope(dx, dz, lo, hi)
 end
 
 # Full order plane through point k for general dimension, by an optimization
-# problem with the slopes a as variables
-function _full_order_plane(X, z, k, metric, optimizer; slack = 0.0)
+# problem with the slopes a as variables. The number of variables `dims` is
+# that of the rows of X, as a Val for a plane of an inferred type.
+function _full_order_plane(
+    X,
+    z,
+    k,
+    metric,
+    optimizer;
+    slack = 0.0,
+    dims::Val = Val(size(X, 1)),
+)
     D, N = size(X)
     dX = X .- X[:, k]
     dz = z .- z[k]
@@ -299,7 +311,7 @@ function _full_order_plane(X, z, k, metric, optimizer; slack = 0.0)
         )
     end
     â = value.(a)
-    return Plane(Tuple(â), z[k] - dot(â, X[:, k]))
+    return _plane(dims, â, z[k] - dot(â, X[:, k]))
 end
 
 # Fit p planes, where U maps the data points to planes, minimizing the total
@@ -333,12 +345,20 @@ function _reduced_order_pwa(
             push!(groups[k], l)
         end
         c̄ = vec(mean(X, dims = 2))
-        planes = [isempty(g) ? support(c̄) : fitter(g) for g ∈ groups]
-        gaps = [z[l] - evaluate(planes[k], X[:, l]) for (l, k) ∈ U]
+        # (not `planes`, which the closure `gap` below captures. A loop: in a
+        # comprehension, the fits, which collect containers of their own,
+        # run into the compiler's limit on nested calls of `collect`, and
+        # are then not compiled for a static build)
+        plane(g) = isempty(g) ? support(c̄) : fitter(g)
+        fitted = [plane(groups[1])]
+        for k ∈ 2:p
+            push!(fitted, plane(groups[k]))
+        end
+        gaps = [z[l] - evaluate(fitted[k], X[:, l]) for (l, k) ∈ U]
         agg = metric == :max ? maximum(gaps) : sum(abs2, gaps)
         # The total gap breaks ties, so that improvements of other planes
         # than the one with the largest gap are also recognized
-        return agg + 1e-6 * sum(gaps), PWAFunc{Convex,D}(planes)
+        return agg + 1e-6 * sum(gaps), PWAFunc{Convex,D}(fitted)
     end
     # Weights and weighted centroids of the points for each plane
     n = zeros(p)
@@ -374,8 +394,9 @@ function _envelope_support(f::FunctionEvaluations{D}, optimizer) where {D}
         return function (c)
             length(hx) == 1 && return Plane((0.0,), hz[1])
             j = clamp(searchsortedlast(hx, c[1] + offset[1]), 1, length(hx) - 1)
-            a = (hz[j+1] - hz[j]) / (hx[j+1] - hx[j])
-            return Plane((a,), hz[j] - a * hx[j])
+            # (not `a`, the variables below, which this would box)
+            s = (hz[j+1] - hz[j]) / (hx[j+1] - hx[j])
+            return Plane((s,), hz[j] - s * hx[j])
         end
     end
     m = jump_model(optimizer)
@@ -398,7 +419,7 @@ function _envelope_support(f::FunctionEvaluations{D}, optimizer) where {D}
                 "($(raw_status(m)))",
             )
         end
-        return Plane(Tuple(value.(a)), value(b))
+        return Plane{D}(value.(a), value(b))
     end
 end
 
@@ -469,7 +490,7 @@ function _group_fitter(
                 "($(raw_status(m)))",
             )
         end
-        return Plane(Tuple(value.(a)), value(b))
+        return Plane{D}(value.(a), value(b))
     end
 end
 
@@ -525,7 +546,10 @@ end
 # errors, which makes the result depend on the units of the data.
 function _first_argmax(values; τ = 1e-6)
     m = maximum(values)
-    return findfirst(≥(m - τ), values)
+    i = findfirst(≥(m - τ), values)
+    # (only with NaN values; an Int for an inferred type of the callers)
+    isnothing(i) && throw(ArgumentError("The values have no maximum"))
+    return i
 end
 
 # Map data points to the active plane for the piecewise approximation
@@ -541,10 +565,11 @@ function _allocation_improvement(
     p,
     Uᴵ,
     optimizer;
-    support = _envelope_support(f, optimizer),
-    fitter = nothing,
+    support::S = _envelope_support(f, optimizer),
+    fitter::G = nothing,
     metric = :l1,
-)
+) where {S,G}
+    # (S and G: Julia does not specialise on functions that are only passed on)
     U = Uᴵ
     prev_obj = Inf64
     fit(U, p) = _reduced_order_pwa(f, p, U, optimizer; support, fitter, metric)
@@ -572,17 +597,17 @@ end
 
 # Main algorithm
 function _progressive_pwa(
-    f::FunctionEvaluations,
+    original::FunctionEvaluations,
     optimizer,
-    δᵗᵒˡ,
+    δ,
     metric,
     full_order_metric = :l1;
     unmet = :warn,
 )
     # Work with data normalized to the order of one, so that the thresholds
     # of the fitting are independent of the scale and offset of the data. The
-    # metrics scale with the values, and the tolerance likewise.
-    original, δ = f, δᵗᵒˡ
+    # metrics scale with the values, and the tolerance likewise. (`f` is
+    # assigned once, since the closure `improve` captures it.)
     f, n = _normalize(original; floor = δ)
     δᵗᵒˡ = δ / n.s
     # Find the full order convex approximation, will error if the points are
@@ -689,7 +714,8 @@ function _progressive_band(
     # The constraints that the planes lie below the values are also generated
     # lazily, starting with the planes of each point and its neighbours
     nbrs = _nearest_neighbours(X, 2(D + 1))
-    lp(U, p) = _band_lp(X, z, lo, hi, U, p, optimizer, μ; lc, nbrs)
+    dims = Val(D)
+    lp(U, p) = _band_lp(X, z, lo, hi, U, p, optimizer, μ; lc, nbrs, dims)
     U = ones(Int, N)
     v, planes, gaps = lp(U, 1)
     rounds = 0
@@ -710,11 +736,9 @@ function _progressive_band(
         # largest gaps, without refitting, until the total gap has decreased
         φ₀ = φ
         while maximum(gaps) > ε && φ ≥ φ₀ * (1 - 1e-6)
-            push!(planes, _band_plane(X, v, _first_argmax(gaps), optimizer))
-            gaps = [
-                max(v[l] - maximum(evaluate(q, X[:, l]) for q ∈ planes), 0.0)
-                for l ∈ 1:N
-            ]
+            i = _first_argmax(gaps)
+            push!(planes, _band_plane(X, v, i, optimizer, dims))
+            gaps = _band_gaps(X, v, planes)
             φ = sum(gaps)
         end
         maximum(gaps) ≤ ε && break
@@ -724,6 +748,16 @@ function _progressive_band(
     pwa = _denormalize(PWAFunc{Convex,D}(planes), n)
     met = _check_tolerance(f, pwa, :max, δ, rounds, unmet)
     return pwa, rounds, met
+end
+
+# The gaps between the values v and the largest of the planes at the points.
+# (A function of its own: in `_progressive_band`, a closure over `planes`,
+# which is reassigned, would box it.)
+function _band_gaps(X, v, planes)
+    return [
+        max(v[l] - maximum(evaluate(q, X[:, l]) for q ∈ planes), 0.0) for
+        l ∈ axes(X, 2)
+    ]
 end
 
 # Allocate each point to the plane that is active at the point, and remove the
@@ -740,12 +774,12 @@ end
 
 # A plane through the point (xᵢ, vᵢ) and below all other points (xₗ, vₗ), where
 # the values v are convex up to the solver tolerance
-function _band_plane(X, v, i, optimizer)
-    if size(X, 1) == 1
+function _band_plane(X, v, i, optimizer, dims::Val{D}) where {D}
+    if D == 1
         return _full_order_plane_1d(X, v, i, :l1; check = false)
     end
     τ = _below_tolerance(v)
-    return _full_order_plane(X, v, i, :l1, optimizer; slack = τ)
+    return _full_order_plane(X, v, i, :l1, optimizer; slack = τ, dims)
 end
 
 # The linear program for given allocation U of the data points to p planes.
@@ -767,6 +801,7 @@ function _band_lp(
     μ;
     lc = nothing,
     nbrs = nothing,
+    dims::Val = Val(size(X, 1)),
 )
     D, N = size(X)
     m = jump_model(optimizer)
@@ -781,9 +816,9 @@ function _band_lp(
     @variable(m, b[1:p])
     plane(k, l) = sum(a[k, i] * X[i, l] for i ∈ 1:D) + b[k]
     below = if isnothing(nbrs)
-        [Set(1:p) for _ ∈ 1:N]
+        [Set{Int}(1:p) for _ ∈ 1:N]
     else
-        [Set(U[j] for j ∈ (l, nbrs[l]...)) for l ∈ 1:N]
+        [_allocated_sets(U, l, nbrs[l]) for l ∈ 1:N]
     end
     for l ∈ 1:N, k ∈ below[l]
         @constraint(m, plane(k, l) ≤ v[l])
@@ -834,10 +869,22 @@ function _band_lp(
             "($(raw_status(m)))",
         )
     end
-    v̂ = value.(v)
-    planes = [Plane(Tuple(value.(a[k, :])), value(b[k])) for k ∈ 1:p]
-    gaps = [max(v̂[l] - evaluate(planes[U[l]], X[:, l]), 0.0) for l ∈ 1:N]
-    return v̂, planes, gaps
+    # (v̄, not v̂: the closure in the loop above captures v̂, which would be
+    # boxed if assigned twice)
+    v̄ = value.(v)
+    planes = [_plane(dims, value.(a[k, :]), value(b[k])) for k ∈ 1:p]
+    gaps = [max(v̄[l] - evaluate(planes[U[l]], X[:, l]), 0.0) for l ∈ 1:N]
+    return v̄, planes, gaps
+end
+
+# The planes allocated by U to the point l and its neighbours
+function _allocated_sets(U, l, neighbours)
+    s = sizehint!(Set{Int}(), 1 + length(neighbours); shrink = false)
+    push!(s, U[l])
+    for j ∈ neighbours
+        push!(s, U[j])
+    end
+    return s
 end
 
 # Weights close to one for N points, different for each point (a low
