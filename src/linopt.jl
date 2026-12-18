@@ -1166,25 +1166,18 @@ function _dc_formulation_1d!(
     B = _dc_binary_kinks(slope, direction)
     isempty(B) && return
     y = record!(m, @variable(m, [s ∈ B], Bin, base_name = "_y_$(name)"))
-    # In the order and with the names of the containers [s ∈ B, j ∈ S; j ≥ s]
-    # and [s ∈ B, j ∈ S; j < s], which JuMP builds as sparse containers with
-    # run-time type inference, which is not trim-safe
-    for s ∈ B, j ∈ S
-        j ≥ s || continue
-        record!(m, @constraint(
-            m,
-            Δ[j] ≤ width[j] * y[s],
-            base_name = "pwa_$(name)_Δempty[$s,$j]"
-        ))
-    end
-    for s ∈ B, j ∈ S
-        j < s || continue
-        record!(m, @constraint(
-            m,
-            Δ[j] ≥ width[j] * y[s],
-            base_name = "pwa_$(name)_Δfull[$s,$j]"
-        ))
-    end
+    record!(m, @constraint(
+        m,
+        [s ∈ B, j ∈ S; j ≥ s],
+        Δ[j] ≤ width[j] * y[s],
+        base_name = "pwa_$(name)_Δempty"
+    ))
+    record!(m, @constraint(
+        m,
+        [s ∈ B, j ∈ S; j < s],
+        Δ[j] ≥ width[j] * y[s],
+        base_name = "pwa_$(name)_Δfull"
+    ))
     return
 end
 
