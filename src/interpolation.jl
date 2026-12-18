@@ -358,18 +358,7 @@ function _deviation_objective!(m, f, d::_Data1D, metric)
             sum(d.n[g] * f[g]^2 - 2 * sum(d.vals[g]) * f[g] for g ∈ 1:N)
         )
     elseif metric == :l1
-        # A deviation for each measurement k of each point g, in a vector
-        # rather than a sparse container t[g = 1:N, k = 1:d.n[g]], which JuMP
-        # builds with run-time type inference (not trim-safe)
-        gk = [(g, k) for g ∈ 1:N for k ∈ 1:d.n[g]]
-        δ = @variable(m, [1:length(gk)], base_name = "t")
-        for (i, (g, k)) ∈ enumerate(gk)
-            @constraint(m, δ[i] ≥ f[g] - d.vals[g][k])
-        end
-        for (i, (g, k)) ∈ enumerate(gk)
-            @constraint(m, δ[i] ≥ d.vals[g][k] - f[g])
-        end
-        @objective(m, Min, sum(δ))
+        _l1_deviation_objective!(m, f, d, N)
     elseif metric == :max
         @variable(m, t)
         @constraint(m, [g = 1:N], t ≥ f[g] - minimum(d.vals[g]))
@@ -378,6 +367,17 @@ function _deviation_objective!(m, f, d::_Data1D, metric)
     else
         error("Unrecognized/unsupported metric $(metric)")
     end
+    return
+end
+
+# The sum of the deviations from all measurements: one variable t[g, k] for each
+# measurement k of each point g. (A function of its own: the containers'
+# closures capture `t`, which `_deviation_objective!` also uses for :max.)
+function _l1_deviation_objective!(m, f, d::_Data1D, N)
+    @variable(m, t[g = 1:N, k = 1:d.n[g]])
+    @constraint(m, [g = 1:N, k = 1:d.n[g]], t[g, k] ≥ f[g] - d.vals[g][k])
+    @constraint(m, [g = 1:N, k = 1:d.n[g]], t[g, k] ≥ d.vals[g][k] - f[g])
+    @objective(m, Min, sum(t))
     return
 end
 
