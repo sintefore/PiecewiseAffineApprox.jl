@@ -1,3 +1,65 @@
+const _SAF = JuMP.MOI.ScalarAffineFunction{Float64}
+const _VAF = JuMP.MOI.VectorAffineFunction{Float64}
+const _ON = JuMP.MOI.ACTIVATE_ON_ONE
+const _CRef{M,F,S,H} = JuMP.ConstraintRef{M,JuMP.MOI.ConstraintIndex{F,S},H}
+const _Row{M,S} = _CRef{M,_SAF,S,JuMP.ScalarShape}
+const _Ind{M,S} = _CRef{M,_VAF,JuMP.MOI.Indicator{_ON,S},JuMP.VectorShape}
+
+# The constraints of a record, by type: a vector for each kind that the
+# formulations of the package add, one for any other kind recorded by a
+# `formulate!` method, and the order of all as (vector, position)
+struct _Constraints{M}
+    less::Vector{_Row{M,JuMP.MOI.LessThan{Float64}}}
+    greater::Vector{_Row{M,JuMP.MOI.GreaterThan{Float64}}}
+    equal::Vector{_Row{M,JuMP.MOI.EqualTo{Float64}}}
+    interval::Vector{_Row{M,JuMP.MOI.Interval{Float64}}}
+    indicator_less::Vector{_Ind{M,JuMP.MOI.LessThan{Float64}}}
+    indicator_greater::Vector{_Ind{M,JuMP.MOI.GreaterThan{Float64}}}
+    other::Vector{JuMP.ConstraintRef}
+    order::Vector{Tuple{Int,Int}}
+end
+
+function _Constraints{M}() where {M}
+    return _Constraints{M}(
+        _Row{M,JuMP.MOI.LessThan{Float64}}[],
+        _Row{M,JuMP.MOI.GreaterThan{Float64}}[],
+        _Row{M,JuMP.MOI.EqualTo{Float64}}[],
+        _Row{M,JuMP.MOI.Interval{Float64}}[],
+        _Ind{M,JuMP.MOI.LessThan{Float64}}[],
+        _Ind{M,JuMP.MOI.GreaterThan{Float64}}[],
+        JuMP.ConstraintRef[],
+        Tuple{Int,Int}[],
+    )
+end
+
+function _vectors(c::_Constraints)
+    return (
+        c.less,
+        c.greater,
+        c.equal,
+        c.interval,
+        c.indicator_less,
+        c.indicator_greater,
+        c.other,
+    )
+end
+
+_slot(::Type{<:_Row{M,JuMP.MOI.LessThan{Float64}}}) where {M} = 1
+_slot(::Type{<:_Row{M,JuMP.MOI.GreaterThan{Float64}}}) where {M} = 2
+_slot(::Type{<:_Row{M,JuMP.MOI.EqualTo{Float64}}}) where {M} = 3
+_slot(::Type{<:_Row{M,JuMP.MOI.Interval{Float64}}}) where {M} = 4
+_slot(::Type{<:_Ind{M,JuMP.MOI.LessThan{Float64}}}) where {M} = 5
+_slot(::Type{<:_Ind{M,JuMP.MOI.GreaterThan{Float64}}}) where {M} = 6
+_slot(::Type) = 7
+
+function _push!(c::_Constraints{M}, x::JuMP.ConstraintRef{M}) where {M}
+    k = _slot(typeof(x))
+    v = _vectors(c)[k]
+    push!(v, x)
+    push!(c.order, (k, length(v)))
+    return
+end
+
 """
     PWAFormulation
 
@@ -8,39 +70,75 @@ created, and the constraints exclude variable bounds and integrality, which
 are removed with the variables. Use `JuMP.delete(model, record)` to remove the
 function from the model again; bounds that were set on an output given by
 the user are constraints, and are removed as well.
+
+`record.constraints`, also `JuMP.all_constraints(record)`, is a new vector of
+the constraints in the order they were added. They are stored by type, so that
+removing them is type stable (and a static build of a program can do it).
 """
 struct PWAFormulation{M<:JuMP.AbstractModel}
     model::M
     name::String
     output::Base.RefValue{Any}
     variables::Vector{JuMP.VariableRef}
-    constraints::Vector{JuMP.ConstraintRef}
+    store::_Constraints{M}
+end
+
+function PWAFormulation(model::M, name::String) where {M<:JuMP.AbstractModel}
+    return PWAFormulation{M}(
+        model,
+        name,
+        Ref{Any}(nothing),
+        JuMP.VariableRef[],
+        _Constraints{M}(),
+    )
+end
+
+function Base.getproperty(r::PWAFormulation, s::Symbol)
+    return s === :constraints ? JuMP.all_constraints(r) : getfield(r, s)
+end
+function Base.propertynames(::PWAFormulation)
+    return (:model, :name, :output, :variables, :constraints)
+end
+
+function JuMP.all_constraints(r::PWAFormulation)
+    c = getfield(r, :store)
+    vs = _vectors(c)
+    return JuMP.ConstraintRef[vs[k][i] for (k, i) ∈ c.order]
 end
 
 function Base.show(io::IO, r::PWAFormulation)
     return print(
         io,
         "PWAFormulation \"$(r.name)\" with $(length(r.variables)) variables and ",
-        "$(length(r.constraints)) constraints",
+        "$(_nconstraints(r)) constraints",
     )
 end
+
+_nconstraints(r::PWAFormulation) = length(getfield(r, :store).order)
 
 function JuMP.delete(model::JuMP.AbstractModel, r::PWAFormulation)
     model === r.model ||
         throw(ArgumentError("The record does not belong to the model"))
-    for c ∈ r.constraints
-        JuMP.is_valid(model, c) && JuMP.delete(model, c)
-    end
+    c = getfield(r, :store)
+    # (a loop over a tuple of vectors of different types, unrolled by `foreach`)
+    foreach(v -> _delete_valid!(model, v), _vectors(c))
     vars = filter(v -> JuMP.is_valid(model, v), r.variables)
     isempty(vars) || JuMP.delete(model, vars)
-    empty!(r.constraints)
+    foreach(empty!, _vectors(c))
+    empty!(c.order)
     empty!(r.variables)
     return
 end
 
+function _delete_valid!(model, v::AbstractVector)
+    for c ∈ v
+        JuMP.is_valid(model, c) && JuMP.delete(model, c)
+    end
+    return
+end
 mutable struct PWLData
     counter::Int
-    recording::Union{Nothing,PWAFormulation}
+    recording::Union{Nothing,PWAFormulation{JuMP.Model}}
     PWLData() = new(0, nothing)
 end
 
@@ -72,7 +170,7 @@ function record!(m, x)
     return x
 end
 _push_record!(r, x::JuMP.VariableRef) = push!(r.variables, x)
-_push_record!(r, x::JuMP.ConstraintRef) = push!(r.constraints, x)
+_push_record!(r, x::JuMP.ConstraintRef) = _push!(getfield(r, :store), x)
 _push_record!(r, x::AbstractArray) = foreach(y -> _push_record!(r, y), x)
 _push_record!(r, x) = nothing
 
@@ -248,13 +346,7 @@ function _add_pwaformulation(
         error("A function cannot be added while another function is added")
     data.counter += 1
     label = isnothing(name) ? string(data.counter) : String(name)
-    record = PWAFormulation(
-        m,
-        label,
-        Ref{Any}(nothing),
-        JuMP.VariableRef[],
-        JuMP.ConstraintRef[],
-    )
+    record = PWAFormulation(m, label)
     nv, nc = _counts(m)
     data.recording = record
     # (the output is returned from `output`, whose type is inferred, rather
@@ -286,7 +378,7 @@ end
 function _check_record(m, r::PWAFormulation, nv, nc)
     v, c = _counts(m)
     dv = v - nv - length(r.variables)
-    dc = c - nc - length(r.constraints)
+    dc = c - nc - _nconstraints(r)
     if dv != 0 || dc != 0
         @warn "The formulation \"$(r.name)\" added $dv variable(s) and $dc " *
               "constraint(s) that were not recorded with " *
