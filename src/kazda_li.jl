@@ -85,7 +85,7 @@ function _convexify_lazy(
     K = length(f)
     X = [pt[i] for i ∈ 1:D, pt ∈ f.points]
 
-    m = Model(optimizer)
+    m = jump_model(optimizer)
     set_silent(m)
     @variable(m, s⁺[1:K] ≥ 0)
     @variable(m, s⁻[1:K] ≥ 0)
@@ -126,7 +126,7 @@ function _convexify_1d(f::FunctionEvaluations, optimizer, metric, curv_string)
     x = first.(f.points)
     z = f.values
     o = sortperm(x)
-    m = Model(optimizer)
+    m = jump_model(optimizer)
     set_silent(m)
     @variable(m, δ[1:K])
     v = z .+ δ
@@ -270,7 +270,7 @@ function _full_order_plane(X, z, k, metric, optimizer; slack = 0.0)
     D, N = size(X)
     dX = X .- X[:, k]
     dz = z .- z[k]
-    m = Model(optimizer)
+    m = jump_model(optimizer)
     set_silent(m)
     @variable(m, a[1:D])
     # The gaps between the data points and the plane, which must be nonnegative
@@ -378,7 +378,7 @@ function _envelope_support(f::FunctionEvaluations{D}, optimizer) where {D}
             return Plane((a,), hz[j] - a * hx[j])
         end
     end
-    m = Model(optimizer)
+    m = jump_model(optimizer)
     set_silent(m)
     @variable(m, a[1:D])
     @variable(m, b)
@@ -443,7 +443,7 @@ function _group_fitter(
         end
     end
     return function (g)
-        m = Model(optimizer)
+        m = jump_model(optimizer)
         set_silent(m)
         @variable(m, a[1:D])
         @variable(m, b)
@@ -769,7 +769,7 @@ function _band_lp(
     nbrs = nothing,
 )
     D, N = size(X)
-    m = Model(optimizer)
+    m = jump_model(optimizer)
     set_silent(m)
     @variable(m, lo[l] ≤ v[l = 1:N] ≤ hi[l])
     if isnothing(lc)

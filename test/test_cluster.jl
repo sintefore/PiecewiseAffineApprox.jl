@@ -142,7 +142,7 @@ end
     X̃ = PWA._matrix(PWA._normalize(FunctionEvaluations(X, zeros(size(X, 2)); dims = 2); whiten = true, values = false)[1])
     errors = map(1:20) do i
         𝒫 = PWA._random_partition(StableRNG(i), X̃, 12)
-        pwa = PWA._refine_partition(X̃, z, 𝒫, 50, :l2, nothing, :none)
+        pwa = PWA._refine_partition(Val(3), X̃, z, 𝒫, 50, :l2, nothing, :none)
         @test length(pwa.planes) == 12
         return approximation_error(pwa, X̃, z, :rms)
     end
@@ -176,7 +176,7 @@ end
     for seed ∈ 1:5
         𝒫 = PWA._random_partition(StableRNG(seed), X̃, 12)
         errors = map(0:15) do itlim
-            pwa = PWA._refine_partition(X̃, z, 𝒫, itlim, :l2, nothing, :none)
+            pwa = PWA._refine_partition(Val(3), X̃, z, 𝒫, itlim, :l2, nothing, :none)
             return approximation_error(pwa, X̃, z, :l2)
         end
         @test issorted(errors, rev = true)
@@ -255,7 +255,7 @@ end
     X = [-1.0 0.0 1.0]
     z = [1.0, 0.0, 1.0]
     for itlim ∈ (0, 1, 3)
-        pwa = PWA._refine_partition(X, z, [[1, 2], [3]], itlim, :l1, optimizer, :inner)
+        pwa = PWA._refine_partition(Val(1), X, z, [[1, 2], [3]], itlim, :l1, optimizer, :inner)
         @test all(evaluate(pwa, (x,)) ≥ v - 1e-9 for (x, v) ∈ zip(X, z))
     end
 

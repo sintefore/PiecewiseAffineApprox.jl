@@ -244,7 +244,7 @@ end
 
             # The start is the best of the heuristic fits
             objᴴ = [
-                PWA._milp_start(fe, options, planes).obj for
+                PWA._planes_start(fe, options, planes).obj for
                 planes ∈ PWA._heuristic_fits(fe, options)
             ]
             e = start.ẑ .- fe.values

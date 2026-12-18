@@ -167,7 +167,7 @@ end
 # Dynamic program in O(KN²) for the path 1 → N with exactly K edges that
 # minimizes the edge costs p[i, j] aggregated by op (+ or max). Ties are broken
 # towards smaller indices.
-function _dp_segments(p, K, op)
+function _dp_segments(p, K, op::F) where {F}
     cost, pred = _dp_tables(p, K, op)
     N = size(p, 1)
     return _dp_backtrack(pred, K, N), cost[2:end, N]
@@ -221,7 +221,8 @@ function _convex_shortest_path(σ, p, K; minimax = false)
     return _convex_dp_segments(σ, q, K, +)
 end
 
-function _convex_dp_segments(σ, p, K, op)
+# (op::F forces specialization on the function, which is only passed on)
+function _convex_dp_segments(σ, p, K, op::F) where {F}
     best, last, pred = _convex_dp_tables(σ, p, K, op)
     s = argmin(best)
     best[s] == Inf && return Int[]
@@ -309,7 +310,7 @@ _leq(a, b) = a ≤ b + 1e-12 * max(abs(a), abs(b), 1.0)
 # slopes between consecutive points
 function _convexify_values(d::_Data1D, metric, optimizer)
     x, N = d.x, length(d)
-    m = Model(optimizer)
+    m = jump_model(optimizer)
     set_silent(m)
     @variable(m, v[1:N])
     _slope_constraints!(m, x, v)
@@ -357,10 +358,18 @@ function _deviation_objective!(m, f, d::_Data1D, metric)
             sum(d.n[g] * f[g]^2 - 2 * sum(d.vals[g]) * f[g] for g ∈ 1:N)
         )
     elseif metric == :l1
-        @variable(m, t[g = 1:N, k = 1:d.n[g]])
-        @constraint(m, [g = 1:N, k = 1:d.n[g]], t[g, k] ≥ f[g] - d.vals[g][k])
-        @constraint(m, [g = 1:N, k = 1:d.n[g]], t[g, k] ≥ d.vals[g][k] - f[g])
-        @objective(m, Min, sum(t))
+        # A deviation for each measurement k of each point g, in a vector
+        # rather than a sparse container t[g = 1:N, k = 1:d.n[g]], which JuMP
+        # builds with run-time type inference (not trim-safe)
+        gk = [(g, k) for g ∈ 1:N for k ∈ 1:d.n[g]]
+        δ = @variable(m, [1:length(gk)], base_name = "t")
+        for (i, (g, k)) ∈ enumerate(gk)
+            @constraint(m, δ[i] ≥ f[g] - d.vals[g][k])
+        end
+        for (i, (g, k)) ∈ enumerate(gk)
+            @constraint(m, δ[i] ≥ d.vals[g][k] - f[g])
+        end
+        @objective(m, Min, sum(δ))
     elseif metric == :max
         @variable(m, t)
         @constraint(m, [g = 1:N], t ≥ f[g] - minimum(d.vals[g]))
@@ -604,7 +613,7 @@ function _fit_values(d::_Data1D, t, metric, optimizer)
         "Adjusting the interpolant with metric :$metric requires an optimizer",
     )
     n, N = length(t), length(d)
-    m = Model(optimizer)
+    m = jump_model(optimizer)
     set_silent(m)
     @variable(m, v[1:n])
     _slope_constraints!(m, t, v)
@@ -653,6 +662,7 @@ function _fit_values_l2(x, z, t)
 end
 
 # Nonnegative least squares min ‖Ax - b‖ s.t. x ≥ 0 (Lawson & Hanson, 1974)
+# (x and w are updated in place: the closures below capture them.)
 function _nnls(A, b; maxiter = 3size(A, 2) + 10)
     n = size(A, 2)
     tol = 10 * eps() * norm(A, 1) * max(size(A)...)
@@ -667,7 +677,7 @@ function _nnls(A, b; maxiter = 3size(A, 2) + 10)
             s = zeros(n)
             s[P] = A[:, P] \ b
             if all(s[P] .> tol)
-                x = s
+                x .= s
                 break
             end
             # Step towards s until a variable hits zero, and remove it
@@ -677,7 +687,7 @@ function _nnls(A, b; maxiter = 3size(A, 2) + 10)
             P .&= x .> tol
             x[.!P] .= 0.0
         end
-        w = A' * (b - A * x)
+        w .= A' * (b - A * x)
     end
     return x
 end

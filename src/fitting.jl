@@ -24,6 +24,17 @@ The functions [`supported_dimensions`](@ref) and
 ApproximationAlgorithm
 
 """
+    jump_model(optimizer)
+
+The JuMP model in which the algorithms build their optimization problems, for
+the `optimizer` in their options: `Model(optimizer)`. A method for another
+optimizer type can return another kind of model, such as a `direct_model` with
+a concretely typed backend, which a static (`juliac --trim=safe`) build of a
+program using this package needs.
+"""
+jump_model(optimizer) = Model(optimizer)
+
+"""
     _fit(a::ApproximationAlgorithm, data::FunctionEvaluations{D}) -> PWAFunc{Convex,D}
 
 Approximate the `data` by a convex piecewise affine function. Implemented by
@@ -639,12 +650,15 @@ function _normalize(
         ν = (zlo + zhi) / 2
         s = zhi > zlo ? (zhi - zlo) / 2 : floor > 0 ? floor : 1.0
     end
-    normalized = FunctionEvaluations(
-        [ntuple(i -> X̃[i, l], D) for l ∈ axes(X̃, 2)],
-        (data.values .- ν) ./ s,
-    )
+    normalized =
+        FunctionEvaluations(_points(X̃, Val(D)), (data.values .- ν) ./ s)
     return normalized, Normalization(μ, T, ν, s, σ)
 end
+
+# The columns of X as points (D-tuples). A function of its own, since a closure
+# over X̃ in `_normalize`, which is assigned in two branches, would box it.
+_points(X::AbstractMatrix, ::Val{D}) where {D} =
+    [ntuple(i -> X[i, l], Val(D)) for l ∈ axes(X, 2)]
 
 """
     _clean_coefficients!(a, w, scale; rtol = 1e-12)
@@ -698,7 +712,7 @@ function _denormalize(p::Plane{D}, n::Normalization) where {D}
     # Coefficients that change the plane by less than 1e-12 of the range of
     # the values over the data are rounding noise
     _clean_coefficients!(a, n.σ, n.s)
-    return Plane(Tuple(a), b)
+    return Plane{D}(ntuple(j -> a[j], Val(D)), b)
 end
 function _denormalize(pwa::PWAFunc{Convex,D}, n::Normalization) where {D}
     return PWAFunc{Convex,D}([_denormalize(p, n) for p ∈ pwa.planes])

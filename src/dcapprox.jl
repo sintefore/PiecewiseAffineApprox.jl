@@ -284,7 +284,7 @@ function dc_decomposition(
     X, z, z̄, s = _matrix(normalized), normalized.values, n.ν, n.s
     N = length(z)
 
-    m = Model(optimizer)
+    m = jump_model(optimizer)
     set_silent(m)
     # The convex part z + vₕ and the concave part -vₕ, with vₕ convex
     @variable(m, vₕ[1:N])
