@@ -56,6 +56,10 @@ function vertices_by_subsets(
     return [(v[1], -v[2]) for v ∈ verts]
 end
 
+function _bounds_text(lo, hi)
+    return "[" * join(("($l, $h)" for (l, h) ∈ zip(lo, hi)), ", ") * "]"
+end
+
 function _check_bounds(bounds, D)
     length(bounds) == D || throw(
         ArgumentError(
@@ -64,10 +68,16 @@ function _check_bounds(bounds, D)
     )
     lo = Float64[first(b) for b ∈ bounds]
     hi = Float64[last(b) for b ∈ bounds]
-    all(isfinite, lo) && all(isfinite, hi) ||
-        throw(ArgumentError("Bounds must be finite, got $bounds"))
+    # (the bounds printed by `_bounds_text`: interpolating them is not
+    # trim-safe)
+    all(isfinite, lo) && all(isfinite, hi) || throw(
+        ArgumentError("Bounds must be finite, got " * _bounds_text(lo, hi)),
+    )
     all(lo .≤ hi) || throw(
-        ArgumentError("Lower bounds must not exceed upper bounds, got $bounds"),
+        ArgumentError(
+            "Lower bounds must not exceed upper bounds, got " *
+            _bounds_text(lo, hi),
+        ),
     )
     return lo, hi
 end
@@ -152,7 +162,12 @@ function _enumerate_vertices_box(pwa::PWAFunc{Convex,D}, lo, hi, atol) where {D}
     # The corners of the prism. A coordinate with lo = hi is on both of its faces.
     P = Vector{Float64}[]     # points (x, t)
     active = BitSet[]         # active constraints of each point
-    for sides ∈ Iterators.product((lo[i] < hi[i] ? (1, 2) : (0,) for i ∈ 1:D)...)
+    # (sides: 1 lower, 2 upper, 0 both; in the order of
+    # `Iterators.product`, without its splatting of a generator, whose
+    # element type is not inferred)
+    flat = ntuple(i -> lo[i] < hi[i], Val(D))
+    for c ∈ CartesianIndices(ntuple(i -> flat[i] ? 2 : 1, Val(D)))
+        sides = ntuple(i -> flat[i] ? c[i] : 0, Val(D))
         x = [sides[i] == 2 ? hi[i] : lo[i] for i ∈ 1:D]
         faces = BitSet()
         for i ∈ 1:D

@@ -43,9 +43,9 @@ interchanged.
 """
 function error_bounds(
     pwa::PWAFunc{Convex,D},
-    f::Function,
+    f::F,
     bounds = domain(pwa),
-) where {D}
+) where {F<:Function,D}
     isnothing(bounds) && throw(
         ArgumentError(
             "The approximation has no domain, give the bounds as " *
@@ -54,7 +54,7 @@ function error_bounds(
     )
     lo, hi = _check_bounds(bounds, D)
     x_below, below = _max_below(pwa, f, lo, hi)
-    above, x_above = -Inf, Tuple(lo)
+    above, x_above = -Inf, _tuple(lo, Val(D))
     for p ∈ pwa.planes
         x, v = _max_plane_above(p, f, lo, hi)
         if v > above
@@ -66,9 +66,9 @@ end
 
 function error_bounds(
     pwa::PWAFunc{Concave,D},
-    f::Function,
+    f::F,
     bounds = domain(pwa),
-) where {D}
+) where {F<:Function,D}
     # In terms of the convex function -pwa, see `evaluate`
     r = error_bounds(_as_convex(pwa), x -> -_call(f, x), bounds)
     return (
@@ -88,35 +88,42 @@ _as_concave(pwa::PWAFunc{Convex,D,T}) where {D,T} =
 
 # The maximum of f - pwa over the box for convex f, attained at a vertex of
 # pwa, and all vertices with their values of f - pwa
-function _vertex_gaps(pwa::PWAFunc{Convex,D}, f, lo, hi) where {D}
+function _vertex_gaps(pwa::PWAFunc{Convex,D}, f::F, lo, hi) where {F,D}
     verts = _enumerate_vertices_box(pwa, lo, hi, 1e-9)
-    return [(Tuple(x), _call(f, Tuple(x)) - z) for (x, z) ∈ verts]
+    return [
+        (_tuple(x, Val(D)), _call(f, _tuple(x, Val(D))) - z) for (x, z) ∈ verts
+    ]
 end
-function _max_below(pwa::PWAFunc{Convex,D}, f, lo, hi) where {D}
+function _max_below(pwa::PWAFunc{Convex,D}, f::F, lo, hi) where {F,D}
     gaps = _vertex_gaps(pwa, f, lo, hi)
     x, v = gaps[argmax(last.(gaps))]
     return x, v
 end
 
 # The maximum over the box of the plane minus the convex function f
-function _max_plane_above(p::Plane{D}, f, lo, hi) where {D}
+function _max_plane_above(p::Plane{D}, f::F, lo, hi) where {F,D}
     φ(x) = evaluate(p, x) - _call(f, x)
-    return _maximize_concave(φ, lo, hi)
+    return _maximize_concave(φ, lo, hi, Val(D))
 end
 
 # Maximize a concave function over a box by golden section searches along the
 # coordinates, followed after each sweep by a search along the direction of
 # the sweep. Exact in one variable. In several, the search can only stop short
 # of the maximum where the function is not differentiable.
-function _maximize_concave(φ, lo::Vector{Float64}, hi::Vector{Float64})
-    D = length(lo)
+# The points are D-tuples, with D = length(lo) as a Val.
+function _maximize_concave(
+    φ::F,
+    lo::Vector{Float64},
+    hi::Vector{Float64},
+    ::Val{D},
+) where {F,D}
     x = (lo .+ hi) ./ 2
-    at(i, t) = Tuple(j == i ? t : x[j] for j ∈ 1:D)
+    at(i, t) = ntuple(j -> j == i ? t : x[j], Val(D))
     for i ∈ 1:D
         x[i] = _golden_section(t -> -φ(at(i, t)), lo[i], hi[i])
     end
-    v = φ(Tuple(x))
-    D == 1 && return Tuple(x), v
+    v = φ(_tuple(x, Val(D)))
+    D == 1 && return _tuple(x, Val(D)), v
     scale = max(abs(v), 1.0)
     for _ ∈ 1:200
         x₀, v₀ = copy(x), v
@@ -132,14 +139,15 @@ function _maximize_concave(φ, lo::Vector{Float64}, hi::Vector{Float64})
                 a, b = (lo[i] - x[i]) / d[i], (hi[i] - x[i]) / d[i]
                 t̲, t̄ = max(t̲, min(a, b)), min(t̄, max(a, b))
             end
-            line(t) = Tuple(clamp.(x .+ t .* d, lo, hi))
+            line(t) = _tuple(clamp.(x .+ t .* d, lo, hi), Val(D))
             t = _golden_section(t -> -φ(line(t)), t̲, t̄)
-            φ(line(t)) > φ(Tuple(x)) && (x = collect(line(t)))
+            # (in place: the closures capture x)
+            φ(line(t)) > φ(_tuple(x, Val(D))) && (x .= line(t))
         end
-        v = φ(Tuple(x))
+        v = φ(_tuple(x, Val(D)))
         v - v₀ ≤ 1e-12 * scale && break
     end
-    return Tuple(x), v
+    return _tuple(x, Val(D)), v
 end
 
 # Fit the function with the algorithm such that the side given by its `strict`
@@ -147,13 +155,13 @@ end
 # function (concave functions are negated), for which :inner is above the
 # function and :outer below it.
 function _fit_everywhere(
-    f::Function,
+    f::F,
     bbox,
     data::FunctionEvaluations{D},
     c::Curvature,
     a::ApproximationAlgorithm,
     refinements::Int,
-) where {D}
+) where {F<:Function,D}
     c isa DC && throw(
         ArgumentError(
             "everywhere = true requires a convex or concave function, as " *
@@ -219,7 +227,13 @@ end
 # The violations of the side by a convex approximation of the convex function
 # f over the box: the points to add to the data, the largest violation, and the
 # shift of each plane that removes them
-function _side_violations(pwa::PWAFunc{Convex,D}, f, lo, hi, side) where {D}
+function _side_violations(
+    pwa::PWAFunc{Convex,D},
+    f::F,
+    lo,
+    hi,
+    side,
+) where {F,D}
     K = length(pwa.planes)
     if side == :inner
         # Above f: the largest violation is at a vertex, and all planes are

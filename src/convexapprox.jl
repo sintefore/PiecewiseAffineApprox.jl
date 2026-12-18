@@ -47,8 +47,9 @@ end
 
 function fit(input::FunctionEvaluations, c::Concave, a::ApproximationAlgorithm)
     r = fit(FunctionEvaluations(input.points, -input.values), Convex(), a)
-    cv = r.func
-    func = PWAFunc{Concave,dims(cv)}(cv.planes; domain = cv.domain)
+    # (the positional constructor: the keyword one gets a domain of a union
+    # type, which is not trim-safe)
+    func = _as_concave(r.func)
     return FitResult(func, r.error, r.metric, r.time, a, r.details)
 end
 
@@ -92,9 +93,13 @@ end
 
 """
     approx(f::Function, bbox::Vector{<:Tuple}, c::Curvature, a::ApproximationAlgorithm; nsamples)
+    approx(f::Function, bbox::NTuple{D,Tuple{Real,Real}}, c::Curvature, a::ApproximationAlgorithm; nsamples)
 
 Approximate the function using a uniform sampling over the bounding box `bbox`,
-with one `(lower, upper)` tuple for each dimension. The function is called with
+with one `(lower, upper)` tuple for each dimension. The box can also be a tuple
+of these tuples, e.g. `((-1, 1), (0, 2))`, whose length gives the number of
+variables to the compiler: the fit is then compiled with the call, as a static
+(`juliac --trim=safe`) program requires. The function is called with
 the point as a tuple, e.g. `x -> x[1]^2 + x[2]^2`, if it accepts one, and
 otherwise with the coordinates as separate arguments, e.g. `sin` or
 `(x, y) -> x^2 + y^2`.
@@ -152,6 +157,45 @@ function fit(
     data = _sample_uniform(f, bbox, nsamples)
     everywhere || return Base.invokelatest(fit, data, c, a)
     return Base.invokelatest(_fit_everywhere, f, bbox, data, c, a, refinements)
+end
+
+# The box as a tuple: the number of variables is known to the compiler, so
+# that the fit needs no invokelatest
+function approx(
+    f::Function,
+    bbox::NTuple{D,Tuple{Real,Real}},
+    c::Curvature,
+    a::ApproximationAlgorithm;
+    nsamples = _default_samples(a, D),
+    kwargs...,
+) where {D}
+    return fit(f, bbox, c, a; nsamples, kwargs...).func
+end
+
+function fit(
+    f::F,
+    bbox::NTuple{D,Tuple{Real,Real}},
+    c::Curvature,
+    a::ApproximationAlgorithm;
+    nsamples = _default_samples(a, D),
+    everywhere::Bool = false,
+    refinements::Int = 0,
+) where {F<:Function,D}
+    nsamples ≥ 2 || throw(ArgumentError("nsamples must be at least 2"))
+    data = _sample_uniform(f, bbox, nsamples)
+    everywhere || return fit(data, c, a)
+    return _fit_everywhere(f, collect(bbox), data, c, a, refinements)
+end
+
+function _sample_uniform(
+    f::F,
+    bbox::NTuple{D,Tuple{Real,Real}},
+    nsamples,
+) where {F<:Function,D}
+    ranges = map(b -> LinRange(b[1], b[2], nsamples), bbox)
+    x = D == 1 ? Tuple.(collect(ranges[1])) :
+        vec(collect(Iterators.product(ranges...)))
+    return FunctionEvaluations(x, _evaluate_points(f, x))
 end
 
 # Default number of samples in each of D dimensions
